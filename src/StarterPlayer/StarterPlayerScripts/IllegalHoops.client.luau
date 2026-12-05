@@ -1922,6 +1922,18 @@ do
 			if who == character() then
 				pop("CHECK BALL", GOLD)
 			end
+		elseif kind == "padTaken" then
+			-- Off-court, so the HUD is hidden: use a Roblox notification.
+			pcall(function()
+				game:GetService("StarterGui"):SetCore("SendNotification", {
+					Title = "Pad taken",
+					Text = (if typeof(extra) == "string"
+						then extra .. " is on that pad."
+						else "Someone is on that pad.") .. " Pick another one.",
+					Duration = 2,
+				})
+			end)
+			sfx("click", 0.6)
 		elseif kind == "cleared" then
 			ring(pos, Color3.fromRGB(90, 230, 150), 5)
 			if who == character() then

@@ -378,10 +378,11 @@ The **ILLEGAL HOOPS** lobby button opens a court picker with each court's live s
 (PLAY for the main court, QUEUE for the rest). On a queue court, standing on the pads
 starts a 10-second countdown (2 seconds once every pad is full). After a game the
 losers step off and whoever is on the pads takes their side; the court sign shows the
-king's win streak. **LEAVE COURT** puts you back in the lobby.
+king's win streak. A pad belongs to whoever stepped on it first: anyone else who walks onto a
+taken pad is pushed off and told to pick another one. **LEAVE COURT** puts you back in the lobby.
 
-**Restarts.** No more jump ball at centre court. A full court starts and restarts with
-an **inbound**: after a bucket, the team that was scored on inbounds from the baseline
+**Restarts.** The ball never spawns at centre court. On a full court it waits just inside
+a baseline, warmups start with an inbound, and every restart is an **inbound**: after a bucket, the team that was scored on inbounds from the baseline
 under the rim they defend (it's passed in automatically after 5 seconds). Out of bounds
 is a turnover, inbounded from the nearest line. Half courts use **check ball** at the
 top of the key, play make-it-take-it, and after a change of possession the ball has to

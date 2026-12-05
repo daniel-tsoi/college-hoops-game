@@ -532,19 +532,37 @@ end
 
 -- Pads ----------------------------------------------------------------------------
 
+local PAD_RADIUS = 3.4
+
+-- Flat distance from a player to a pad, or nil when they're not standing on it.
+local function onPad(p: Player, pad: BasePart): (number?, BasePart?)
+	local char = p.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart") :: BasePart?
+	if not root or p:GetAttribute("HoopsTeam") then
+		return nil, nil
+	end
+	local d = ((root.Position - pad.Position) * FLAT).Magnitude
+	if d < PAD_RADIUS and math.abs(root.Position.Y - pad.Position.Y) < 7 then
+		return d, root
+	end
+	return nil, root
+end
+
 local function scanPads(m: Match)
 	local c = m.court
 	local pads = CourtBuilder.pads(c.id)
+	-- A pad belongs to whoever stepped on it first until they step off.
+	local previous = table.clone(m.padOccupants)
 	table.clear(m.padOccupants)
 	local taken: { [Player]: boolean } = {}
 	for i, pad in pads do
 		local best: Player? = nil
-		for _, p in Players:GetPlayers() do
-			local char = p.Character
-			local root = char and char:FindFirstChild("HumanoidRootPart") :: BasePart?
-			if root and not p:GetAttribute("HoopsTeam") and not taken[p] then
-				local d = ((root.Position - pad.part.Position) * FLAT).Magnitude
-				if d < 3.4 and math.abs(root.Position.Y - pad.part.Position.Y) < 7 then
+		local keep = previous[i]
+		if keep and keep.Parent and not taken[keep] and onPad(keep, pad.part) then
+			best = keep
+		else
+			for _, p in Players:GetPlayers() do
+				if not taken[p] and onPad(p, pad.part) then
 					best = p
 					break
 				end
@@ -553,6 +571,21 @@ local function scanPads(m: Match)
 		if best then
 			taken[best] = true
 			m.padOccupants[i] = best
+			if c.queue then
+				-- Anyone else on a taken pad gets nudged off it.
+				for _, p in Players:GetPlayers() do
+					if p ~= best then
+						local d = onPad(p, pad.part)
+						local char = p.Character
+						if d and char then
+							-- Straight out from the row of pads, so they never land on the next pad.
+							local spot = pad.part.Position + c.padSide * (PAD_RADIUS + 3) + Vector3.new(0, 3.5, 0)
+							char:PivotTo(CFrame.lookAt(spot, spot + c.padSide))
+							Remotes.Effect:FireClient(p, "padTaken", spot, best.DisplayName)
+						end
+					end
+				end
+			end
 		end
 		-- Main court: walking onto a JOIN pad joins right away.
 		if best and not c.queue then

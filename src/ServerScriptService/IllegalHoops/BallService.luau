@@ -283,10 +283,27 @@ function BallService.freeze(court: string)
 	end
 end
 
--- Drops a live ball at the centre (shootaround, no possession).
+-- Restarts a dead ball: an inbound on full courts, a free ball at the top of the key on half courts.
 function BallService.drop(court: string)
 	local s = states[court]
 	if not s then
+		return
+	end
+	local c0 = s.court
+	if c0.kind == "full" then
+		-- Full courts never spawn the ball at centre court: the team that didn't
+		-- touch it last (or the side with a human on it, for warmups) inbounds it
+		-- from under their own basket, like a real restart.
+		local team = if s.lastTouch then Config.otherTeam(s.lastTouch) else nil
+		if not team then
+			for _, m in Characters.list(court) do
+				if Characters.playerOf(m) then
+					team = Characters.teamOf(m)
+					break
+				end
+			end
+		end
+		BallService.inbound(court, team or "Red")
 		return
 	end
 	release(s)
@@ -361,25 +378,32 @@ function BallService.inbound(court: string, team: string, at: Vector3?)
 		local sign = if rim.X > c.origin.X then 1 else -1
 		spot = Vector3.new(c.origin.X + sign * (c.length / 2 + 2.5), Courts.floorY(c), c.origin.Z + 7)
 	end
+	-- Just inside the line, for a ball nobody can pass in.
+	local inward = (c.origin - spot) * FLAT
+	local inside = spot + (if inward.Magnitude > 0.01 then inward.Unit else Vector3.xAxis) * 5
 	local mates = teamOn(court, team)
 	local who = nearestTo(mates, spot)
 	if not who then
-		-- Nobody to inbound: leave a live ball on the spot.
+		-- Nobody to inbound: the ball waits, dead still, just inside the baseline.
 		s.frozen = false
-		s.part.CFrame = CFrame.new(spot + Vector3.new(0, 4, 0))
-		s.part.AssemblyLinearVelocity = (c.origin - spot) * FLAT * 0.3
+		s.part.CFrame = CFrame.new(inside + Vector3.new(0, 2, 0))
+		s.part.AssemblyLinearVelocity = Vector3.zero
+		s.part.AssemblyAngularVelocity = Vector3.zero
 		s.lastPos = s.part.Position
 		syncAttributes(s)
 		return
 	end
-	face(who, spot, c.origin)
 	s.frozen = false
-	attach(s, who, true)
-	-- Alone on the team (no teammates to pass to): just walk it in.
+	-- Alone on the team (no teammates to pass to): take it from just inside the line.
 	if #mates <= 1 then
+		face(who, inside, c.origin)
+		attach(s, who, true)
 		syncAttributes(s)
+		effect("inbound", inside, team, who)
 		return
 	end
+	face(who, spot, c.origin)
+	attach(s, who, true)
 	s.inbounder = who
 	who:SetAttribute("Inbounding", true)
 	s.inboundToken += 1
@@ -1060,7 +1084,10 @@ function BallService.init()
 		glow.Range = 8
 		glow.Brightness = 1.2
 		glow.Parent = ball
-		local spot = if court.kind == "half" then Courts.checkSpot(court) else court.origin
+		-- Resting spot before anyone plays: under the east basket, never centre court.
+		local spot = if court.kind == "half"
+			then Courts.checkSpot(court)
+			else court.origin + Vector3.new(court.length / 2 - 3, Config.FLOOR_Y, 7)
 		ball.CFrame = CFrame.new(spot + Vector3.new(0, 3, 0))
 		ball.Name = "Ball_" .. court.id
 		ball:SetAttribute("Court", court.id)
