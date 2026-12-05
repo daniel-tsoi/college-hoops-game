@@ -45,7 +45,7 @@ end
 
 function MoveService.perform(model: Model, kind: string, dirHint: Vector3?): boolean
 	local move = MOVES[kind]
-	if not move or BallService.getHolder() ~= model then
+	if not move or not BallService.has(model) or model:GetAttribute("Inbounding") then
 		return false
 	end
 	if Characters.isStunned(model) or model:GetAttribute("Dunking") or MoveService.cooldownLeft(model) > 0 then
@@ -71,7 +71,7 @@ function MoveService.perform(model: Model, kind: string, dirHint: Vector3?): boo
 
 	-- Ankle breaker: defenders in front may stumble. Handles vs their defense.
 	local team = Characters.teamOf(model)
-	for _, enemy in Characters.enemiesNear(team, root.Position, 9) do
+	for _, enemy in Characters.enemiesNear(team, root.Position, 9, Characters.courtOf(model)) do
 		local eroot = Characters.root(enemy)
 		if eroot and not Characters.isStunned(enemy) then
 			local offset = (eroot.Position - root.Position) * FLAT
@@ -90,7 +90,8 @@ function MoveService.perform(model: Model, kind: string, dirHint: Vector3?): boo
 					Characters.hit(model, enemy, "ankles")
 					Characters.addStat(model, "Ankles", 1)
 					Remotes.Effect:FireAllClients("ankles", eroot.Position)
-					Remotes.Announce:FireAllClients(
+					Characters.announce(
+						Characters.courtOf(model),
 						Characters.displayName(model) .. " BROKE " .. Characters.displayName(enemy) .. "'S ANKLES",
 						Color3.fromRGB(120, 220, 255),
 						true

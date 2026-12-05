@@ -9,15 +9,17 @@ local Shared = ReplicatedStorage:WaitForChild("Shared"):WaitForChild("IllegalHoo
 local Config = require(Shared.Config)
 local Remotes = require(Shared.Remotes)
 local Items = require(Shared.Items)
+local Courts = require(Shared.Courts)
 local Characters = require(script.Parent.Characters)
 local BallService = require(script.Parent.BallService)
 
 local ItemService = {}
 
-ItemService.getPhase = function(): string
+-- Set by MatchService (per court).
+ItemService.getPhase = function(_court: string): string
 	return "Playing"
 end
-ItemService.getScore = function(_team: string): number
+ItemService.getScore = function(_court: string, _team: string): number
 	return 0
 end
 
@@ -46,10 +48,14 @@ end
 -- Boxes
 --------------------------------------------------------------------------------
 
-local function spawnBox()
-	local hx = Config.HOOP_X - 8
-	local hz = Config.COURT_WIDTH / 2 - 5
-	local pos = Config.ORIGIN + Vector3.new(rng:NextNumber(-hx, hx), Config.FLOOR_Y + 2.4, rng:NextNumber(-hz, hz))
+local function spawnBox(courtId: string)
+	local court = Courts.get(courtId)
+	if not court then
+		return
+	end
+	local hx = court.length / 2 - Courts.HOOP_IN - 8
+	local hz = court.width / 2 - 5
+	local pos = court.origin + Vector3.new(rng:NextNumber(-hx, hx), Config.FLOOR_Y + 2.4, rng:NextNumber(-hz, hz))
 	local box = Instance.new("Part")
 	box.Name = "MysteryBox"
 	box.Size = Vector3.new(3, 3, 3)
@@ -84,19 +90,22 @@ local function spawnBox()
 	s.Thickness = 3
 	s.Color = Color3.fromRGB(60, 30, 0)
 	s.Parent = q
+	box:SetAttribute("Court", courtId)
 	box.Parent = folder
 	Remotes.Effect:FireAllClients("boxSpawn", pos)
 end
 
-local function deficitOf(team: string?): number
-	if not team then
+local function deficitOf(model: Model): number
+	local team = Characters.teamOf(model)
+	local court = Characters.courtOf(model)
+	if not team or not court then
 		return 0
 	end
-	return ItemService.getScore(Config.otherTeam(team)) - ItemService.getScore(team)
+	return ItemService.getScore(court, Config.otherTeam(team)) - ItemService.getScore(court, team)
 end
 
 local function grab(model: Model, box: BasePart)
-	local item = Items.roll(deficitOf(Characters.teamOf(model)), rng)
+	local item = Items.roll(deficitOf(model), rng)
 	box:Destroy()
 	setItem(model, item.id)
 	local player = Characters.playerOf(model)
@@ -118,7 +127,7 @@ local function facingEnemy(model: Model, range: number): Model?
 	local look = root.CFrame.LookVector * FLAT
 	look = if look.Magnitude > 0.01 then look.Unit else Vector3.new(1, 0, 0)
 	local best, bestScore = nil, -math.huge
-	for _, enemy in Characters.enemiesNear(Characters.teamOf(model), root.Position, range) do
+	for _, enemy in Characters.enemiesNear(Characters.teamOf(model), root.Position, range, Characters.courtOf(model)) do
 		local eroot = Characters.root(enemy) :: BasePart
 		local offset = (eroot.Position - root.Position) * FLAT
 		local d = offset.Magnitude
@@ -211,9 +220,11 @@ function USE.Banana(model: Model): boolean
 	peel.CanQuery = false
 	peel.Color = Color3.fromRGB(255, 225, 60)
 	peel.Material = Enum.Material.SmoothPlastic
-	local floor = Config.ORIGIN.Y + Config.FLOOR_Y + 0.15
+	local court = Courts.get(Characters.courtOf(model))
+	local floor = (if court then Courts.floorY(court) else root.Position.Y - 3) + 0.15
 	peel.CFrame = CFrame.new(Vector3.new(root.Position.X, floor, root.Position.Z) + back * 3)
 		* CFrame.Angles(0, rng:NextNumber(0, math.pi * 2), 0)
+	peel:SetAttribute("Court", Characters.courtOf(model))
 	peel.Parent = folder
 	peels[peel] = team
 	task.delay(25, function()
@@ -225,16 +236,17 @@ end
 
 function USE.Magnet(model: Model): boolean
 	local root = Characters.root(model) :: BasePart
-	local holder = BallService.getHolder()
+	local court = Characters.courtOf(model)
+	local holder = BallService.getHolder(court)
 	if holder == model then
 		return false -- keep it for later
 	end
-	local ballPos = BallService.position()
+	local ballPos = BallService.position(court)
 	local d = (ballPos - root.Position).Magnitude
 	if holder and Characters.teamOf(holder) == Characters.teamOf(model) then
 		return false
 	end
-	if d > 50 or BallService.isFrozen() then
+	if d > 50 or BallService.isFrozen(court) then
 		Remotes.Effect:FireAllClients("freezeMiss", root.Position)
 		return true
 	end
@@ -277,7 +289,7 @@ end
 function USE.Thunder(model: Model): boolean
 	local root = Characters.root(model) :: BasePart
 	local count = 0
-	for _, enemy in Characters.enemiesNear(Characters.teamOf(model), root.Position, 17) do
+	for _, enemy in Characters.enemiesNear(Characters.teamOf(model), root.Position, 17, Characters.courtOf(model)) do
 		local eroot = Characters.root(enemy) :: BasePart
 		local dir = (eroot.Position - root.Position) * FLAT
 		dir = if dir.Magnitude > 0.1 then dir.Unit else Vector3.new(1, 0, 0)
@@ -336,10 +348,10 @@ function ItemService.use(model: Model): boolean
 end
 
 -- Nearest box to `pos` within `range` (bots go grab them).
-function ItemService.nearestBox(pos: Vector3, range: number): BasePart?
+function ItemService.nearestBox(pos: Vector3, range: number, court: string?): BasePart?
 	local best, bestD = nil, range
 	for _, box in folder:GetChildren() do
-		if box.Name == "MysteryBox" and box:IsA("BasePart") then
+		if box.Name == "MysteryBox" and box:IsA("BasePart") and box:GetAttribute("Court") == court then
 			local d = ((box.Position - pos) * FLAT).Magnitude
 			if d < bestD then
 				best, bestD = box, d
@@ -351,11 +363,13 @@ end
 
 ItemService.spawnBox = spawnBox
 
-function ItemService.clearBoxes()
+function ItemService.clearBoxes(court: string)
 	for _, child in folder:GetChildren() do
-		child:Destroy()
+		if child:GetAttribute("Court") == court then
+			peels[child :: BasePart] = nil
+			child:Destroy()
+		end
 	end
-	table.clear(peels)
 end
 
 function ItemService.init()
@@ -366,16 +380,18 @@ function ItemService.init()
 	task.spawn(function()
 		while true do
 			task.wait(Config.BOX_RESPAWN + rng:NextNumber(0, 4))
-			local phase = ItemService.getPhase()
-			if phase == "Playing" or phase == "Overtime" or phase == "Intermission" then
-				local count = 0
-				for _, child in folder:GetChildren() do
-					if child.Name == "MysteryBox" then
-						count += 1
+			for _, court in Courts.LIST do
+				local phase = ItemService.getPhase(court.id)
+				if phase == "Playing" or phase == "Overtime" or phase == "Intermission" then
+					local count = 0
+					for _, child in folder:GetChildren() do
+						if child.Name == "MysteryBox" and child:GetAttribute("Court") == court.id then
+							count += 1
+						end
 					end
-				end
-				if count < Config.BOX_MAX then
-					spawnBox()
+					if count < court.boxes then
+						spawnBox(court.id)
+					end
 				end
 			end
 		end
@@ -390,7 +406,12 @@ function ItemService.init()
 			if box.Name == "MysteryBox" and box:IsA("BasePart") and box.Parent then
 				for _, model in athletes do
 					local root = Characters.root(model)
-					if root and (root.Position - box.Position).Magnitude < 4.2 and not ItemService.itemOf(model) then
+					if
+						root
+						and (root.Position - box.Position).Magnitude < 4.2
+						and not ItemService.itemOf(model)
+						and Characters.courtOf(model) == box:GetAttribute("Court")
+					then
 						grab(model, box)
 						break
 					end

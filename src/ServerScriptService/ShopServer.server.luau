@@ -419,7 +419,20 @@ illegalRewards.OnInvoke = function(player, kind, value)
 		if not profiles[player] then load(player) end
 		return commit(player, function(profile)
 			local updated = table.clone(profile)
-			if kind == "HOF" and type(value) == "string" and rosterById[value] and rosterById[value].rarity == "HOF" then
+			local card = type(value) == "string" and rosterById[value] or nil
+			local wheelCard = card and (card.rarity == "HOF" or card.sourceType == "NON_COLLEGE")
+			if kind == "FxGet" then
+				-- Illegal Hoops score effects: { owned = { [fxId] = count }, equip = fxId? }
+				return profile, { owned = table.clone(profile.hoopsFx or {}), equip = profile.hoopsFxEquip }
+			elseif kind == "Fx" and type(value) == "string" and #value <= 32 then
+				updated.hoopsFx = table.clone(profile.hoopsFx or {})
+				updated.hoopsFx[value] = (updated.hoopsFx[value] or 0) + 1
+				return updated, "FX_GRANTED"
+			elseif kind == "FxEquip" and type(value) == "string" and #value <= 32 then
+				if value ~= "" and not (profile.hoopsFx or {})[value] then return profile, "NOT_OWNED" end
+				updated.hoopsFxEquip = if value == "" then nil else value
+				return updated, "FX_EQUIPPED"
+			elseif kind == "HOF" and wheelCard then
 				updated.owned = table.clone(profile.owned or {})
 				updated.shopUnlocked = table.clone(profile.shopUnlocked or {})
 				if not updated.owned[value] then updated.sessionUnlocks = (profile.sessionUnlocks or 0) + 1 end

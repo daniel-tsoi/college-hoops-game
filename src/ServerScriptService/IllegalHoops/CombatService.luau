@@ -50,7 +50,7 @@ function CombatService.shove(model: Model): boolean
 	local giant = Characters.active(model, "GiantUntil")
 	local range = Config.SHOVE_RANGE * (if giant then 1.6 else 1) + Persona.factor(model, "defense") * 1.5
 	local victim: Model? = nil
-	for _, enemy in Characters.enemiesNear(team, root.Position, range) do
+	for _, enemy in Characters.enemiesNear(team, root.Position, range, Characters.courtOf(model)) do
 		local eroot = Characters.root(enemy)
 		if eroot then
 			local offset = (eroot.Position - root.Position) * FLAT
@@ -74,7 +74,8 @@ function CombatService.shove(model: Model): boolean
 		Characters.addStat(model, "Shoves", 1)
 		Characters.hit(model, victim, if hadBall then "steal" else "shove")
 		if hadBall then
-			Remotes.Announce:FireAllClients(
+			Characters.announce(
+				Characters.courtOf(model),
 				Characters.displayName(model) .. " SHOVED " .. Characters.displayName(victim) .. "!",
 				Color3.fromRGB(255, 220, 80),
 				true
@@ -109,7 +110,7 @@ function CombatService.tackle(model: Model, dirOverride: Vector3?): boolean
 		local hit: { [Model]: boolean } = {}
 		local t0 = os.clock()
 		while os.clock() - t0 < 0.5 and root.Parent do
-			for _, enemy in Characters.enemiesNear(team, root.Position, Config.TACKLE_RANGE) do
+			for _, enemy in Characters.enemiesNear(team, root.Position, Config.TACKLE_RANGE, Characters.courtOf(model)) do
 				if not hit[enemy] then
 					hit[enemy] = true
 					local hadBall = enemy:GetAttribute("HasBall")
@@ -120,7 +121,8 @@ function CombatService.tackle(model: Model, dirOverride: Vector3?): boolean
 					Characters.hit(model, enemy, if hadBall then "steal" else "tackle")
 					Remotes.Effect:FireAllClients("tackleHit", (Characters.root(enemy) or root).Position)
 					if hadBall then
-						Remotes.Announce:FireAllClients(
+						Characters.announce(
+							Characters.courtOf(model),
 							"FLYING TACKLE! "
 								.. Characters.displayName(model)
 								.. " flattened "

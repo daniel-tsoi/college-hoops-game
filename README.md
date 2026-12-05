@@ -363,65 +363,95 @@ Codeninjaexpert111's HOF and non-college wheels now both have **100% hit probabi
 
 ## Illegal Hoops (street-basketball side mode)
 
-The **ILLEGAL HOOPS** lobby button (above Quests) takes you to a night-time street
-court built far from the lobby, at `ORIGIN` in `src/shared/IllegalHoops/Config.luau`.
-The court is 130 x 74 studs with an oak-plank floor, a stacked oak-log fence, log
-bleachers, pines and lanterns. **LEAVE COURT** puts you back where you were, and the
-card menus and lobby buttons come back. While you're on the court they're hidden and
-the lighting turns to night.
+**The park.** Illegal Hoops is built right in front of the lobby spawn, under the
+"ILLEGAL HOOPS PARK" arch, so you can watch games from the lobby and walk onto them.
+The courts are listed in `src/shared/IllegalHoops/Courts.luau`:
 
-**Join wheel.** Every time you join, you spin a wheel of 8 college cards that decides
-who you play as. Usually one slice (sometimes none or two) is a Hall of Famer at 2.5%
-each, and every 5th spin in a session is a Lucky Spin with one extra HOF slice. Landing one adds that HOF card to your Build a College Basketball Squad
-collection (owned and claimed in the Shop), through the server-only
-`IllegalHoopsRewards` BindableFunction that `ShopServer` creates. The card's
-SHO/DRB/DEF/SPD/STA ratings, with its rarity multiplier, change how you play: shot
-accuracy, move cooldowns and ankle breaks, shove strength, speed, and stamina drain.
+| Court | Shape | Size | How you join | Win |
+|---|---|---|---|---|
+| Main Court | full, 150 x 84 | 4v4, bots fill | drop-in: walk onto a pad or press the lobby button | 21 or 5 min |
+| 3v3 Run | full, 124 x 70 | 3v3 | queue pads, winners stay on | 21 or 5 min |
+| 2v2 Half | half court | 2v2 | queue pads, winners stay on | 15 or 4 min |
+| 1v1 Court A/B | half court | 1v1 | queue pads, winners stay on | 11 or 3 min |
 
-**Controls.** Hold and release Click/E to shoot; tap it near the rim to dunk. Q passes,
-F shoves, R is a flying tackle and Shift sprints. With the ball: Z hesi, X step-back,
-C spin. G fires your signature ability and T (or 1) uses your item.
+The **ILLEGAL HOOPS** lobby button opens a court picker with each court's live status
+(PLAY for the main court, QUEUE for the rest). On a queue court, standing on the pads
+starts a 10-second countdown (2 seconds once every pad is full). After a game the
+losers step off and whoever is on the pads takes their side; the court sign shows the
+king's win streak. **LEAVE COURT** puts you back in the lobby.
+
+**Restarts.** No more jump ball at centre court. A full court starts and restarts with
+an **inbound**: after a bucket, the team that was scored on inbounds from the baseline
+under the rim they defend (it's passed in automatically after 5 seconds). Out of bounds
+is a turnover, inbounded from the nearest line. Half courts use **check ball** at the
+top of the key, play make-it-take-it, and after a change of possession the ball has to
+be **cleared** past the arc before a bucket counts.
+
+**Join wheel.** Every time you enter a court, you spin a wheel of 8 college cards that
+decides who you play as. Hall of Famers and non-college pros share the same special
+slices (2.5% each, plus an extra slice on every 5th "Lucky Spin"). Landing one adds the
+card to your Build a College Basketball Squad collection through the server-only
+`IllegalHoopsRewards` BindableFunction that `ShopServer` creates. To keep those cards
+from being overpowered, every rating is capped at 92 on the court, and their Legend
+Mode works once per game for 15 seconds.
+
+**Controls.** With the ball: hold and release Click/E to shoot (tap near the rim to
+dunk), Q passes, Z hesi, X step-back, C spin. Without the ball: Click steals (from
+behind or while guarding is better; a missed reach slows you down), E blocks (it's
+timed: press as the shot goes up; a perfect press is much stronger, dunks are harder
+to block), hold Q for guard stance (slower, but you face the ball handler). F shoves,
+R is a flying tackle, Shift sprints, G fires your ability, T (or 1) uses your item and
+**Tab** opens the stats panel: the court's box score (PTS, AST, STL, BLK, hits) and your
+score effects.
 
 **Phones and tablets.** A touch pad sits around the jump button and changes with
-possession: with the ball it shows SHOOT (hold to charge; it reads DUNK in range), PASS,
-HESI, STEP and SPIN; without it, TACKLE and SHOVE. RUN toggles sprint. The ability button
-shows the meter and reads GO! when ready; the item button shows what you're holding.
-The player card moves to the top-left and the scoreboard shrinks on small screens. The
-`touch` debug command shows the pad on desktop for testing.
+possession: with the ball, SHOOT, PASS, HESI, STEP and SPIN; without it, STEAL, BLOCK,
+GUARD, TACKLE and SHOVE, plus a TAB button for stats.
 
-**Sound.** Swishes, slams, hits, moves, abilities, items, the wheel and the final buzzer
-use public ProSoundEffects/Roblox audio through the `HoopsSFX` sound group, so the
-Settings SFX bars control them. In Studio the client warns about any clip that fails to load.
+**Shots and poses.** The server names each shot from where you are and what you just
+did: dunk, layup, reverse layup, step-back, pull-up, fadeaway, jumper, or alley-oop (a
+dunk right after catching a pass). Each one, and every block, steal, pass, guard stance
+and inbound, plays its own body pose on every client (`src/shared/IllegalHoops/Poses.luau`).
+Shots are worth 2 inside the arc, 3 outside it and 4 from behind half court (half
+courts top out at 3). Three buckets in a row sets you **on fire** until the other team
+scores.
 
-**Shots.** The server names each shot from where you are and what you just did: dunk,
-layup, reverse layup, step-back, pull-up, fadeaway or jumper. Shots are worth 2 inside
-the arc, 3 outside it and 4 from behind half court. Three buckets in a row sets you
-**on fire** (more accurate) until the other team scores. First to 21, or the most
-points after 5 minutes, wins; a tie goes to sudden death.
+**Passing.** Bots look for the open teammate closer to the rim, pass out of pressure
+and hit humans who are open. Passes picked off count as steals, and a catch that turns
+into a bucket counts as an assist.
 
-**Signature ability.** A meter fills from buckets, hits, steals and time. At 100%,
-press G. Each position has its own ability: PG Ankle Breaker, SG Heat Check, SF Turbo,
-PF Bulldozer, C Earthquake. A Hall of Famer gets 18 seconds of Legend Mode instead:
-no shoves or tackles land, anyone in the way goes flying, every shot is a perfect
-release and dunks start from much farther out.
+**Score effects.** Every bucket plays the scorer's equipped score effect, and everyone
+nearby sees and hears it. There are 10 effects in five rarities: Common (Spark, Swish Ring),
+Rare (Confetti, Splash), Epic (Neon Shockwave, Lightning), Legendary (Inferno, Fireworks),
+and Mythical (Crown, Galaxy). Bigger rarities get bigger sounds and a banner. Every game
+drops one effect (the MVP rolls twice and keeps the better one). They're saved with your
+profile and equipped from the Tab panel (`ScoreFx.luau`, `ScoreFxPlayer.luau`, `FxService.luau`).
 
-**Mystery boxes.** Up to four "?" boxes float around the court. Run through one to get
-an item: Rocket Sneakers, Freeze Ray, Banana Peel, Ball Magnet, Bubble Shield, Thunder
-Clap or Giant Mode. A team that's behind rolls the comeback items more often.
+**Signature ability.** A meter fills slowly from buckets, hits, steals, blocks, assists
+and time. At 100%, press G. Each position has its own ability: PG Ankle Breaker, SG
+Heat Check, SF Turbo, PF Bulldozer, C Earthquake. Hall of Famers and pros get Legend
+Mode once per game instead, then fall back to their position's ability.
 
-**Rewards.** At the end of each game, a results screen shows the box score and MVP, and
-pays cash into your College Hoops wallet: $1,500 for playing, $400 a point, $8,000 for
-a win and $4,000 for MVP.
+**Mystery boxes.** "?" boxes float around each court (fewer on smaller courts). Run
+through one to get an item: Rocket Sneakers, Freeze Ray, Banana Peel, Ball Magnet,
+Bubble Shield, Thunder Clap or Giant Mode. A team that's behind rolls the comeback
+items more often.
 
-Bots fill each side up to 4 players, and a joining player takes a bot's spot. A team's
-bots are the saved Best Team of its first human: `ShopServer` publishes that lineup as
-the `BestTeamLineup` player attribute. Bots use their card names and ratings, grab
-boxes, use items, dribble moves and abilities, and a higher OVR plays better. Teams
-without a Best Team get street-baller bots.
+**Rewards.** At the end of each game, a results screen shows the box score, MVP, your
+new score effect and whether you stay on, and pays cash into your College Hoops wallet:
+$1,500 for playing, $400 a point, $8,000 for a win and $4,000 for MVP.
+
+A team's bots are the saved Best Team of its first human: `ShopServer` publishes that
+lineup as the `BestTeamLineup` player attribute. Bots use their card names and ratings,
+pass, steal, block, grab boxes and use items and abilities; a higher OVR plays better.
+
+**Sound.** Clips use public ProSoundEffects/Roblox audio through the `HoopsSFX` sound
+group, so the Settings SFX bars control them.
 
 Code: `src/ServerScriptService/IllegalHoops/` (server: match, ball, combat, moves,
-abilities, items, wheel, bots), `src/shared/IllegalHoops/` (config, remotes, motion,
-items, abilities) and `src/StarterPlayer/StarterPlayerScripts/IllegalHoops.client.luau`
-(lobby button, HUD, wheel, results, controls). Studio-only test hooks are listed at the
-top of `IllegalHoops/DebugService.luau`, for example
-`workspace:SetAttribute("IllegalHoopsDebug", "wheelhof")`.
+abilities, items, wheel, bots, court builder, score effects),
+`src/shared/IllegalHoops/` (config, courts, remotes, motion, items, abilities, poses,
+score effects) and `src/StarterPlayer/StarterPlayerScripts/IllegalHoops.client.luau`
+(court picker, HUD, wheel, results, stats panel, controls). Studio-only test hooks are
+listed at the top of `IllegalHoops/DebugService.luau`, for example
+`workspace:SetAttribute("IllegalHoopsDebug", "queue:OneA")`.

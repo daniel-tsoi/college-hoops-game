@@ -14,7 +14,8 @@ local Persona = require(script.Parent.Persona)
 
 local AbilityService = {}
 
-AbilityService.getPhase = function(): string
+-- Set by MatchService: phase of a court ("Playing", "Overtime", ...).
+AbilityService.getPhase = function(_court: string?): string
 	return "Playing"
 end
 
@@ -31,6 +32,25 @@ local function publish(owner: any)
 	end
 end
 
+-- Hall of Famers and non-college pros get Legend Mode once per game; after that
+-- their meter fills into their position's signature like everyone else.
+function AbilityService.abilityFor(model: Model): Abilities.Ability
+	local persona = Persona.of(model)
+	local legendary = persona.hof or persona.nonCollege
+	if legendary and ownerOf(model):GetAttribute("HoopsLegendUsed") then
+		legendary = false
+	end
+	return Abilities.forPersona(persona.position, legendary)
+end
+
+-- New game: Legend Mode is available again.
+function AbilityService.newGame(owner: any)
+	if typeof(owner) == "Instance" then
+		owner:SetAttribute("HoopsLegendUsed", nil)
+	end
+	AbilityService.reset(owner)
+end
+
 function AbilityService.get(model: Model): number
 	return meters[ownerOf(model)] or 0
 end
@@ -43,12 +63,7 @@ function AbilityService.add(model: Model, amount: number)
 	if before < 100 and meters[owner] >= 100 then
 		local player = Players:GetPlayerFromCharacter(model)
 		if player then
-			Remotes.Effect:FireClient(
-				player,
-				"abilityReady",
-				Vector3.zero,
-				Abilities.forPersona(Persona.of(model).position, Persona.of(model).hof).name
-			)
+			Remotes.Effect:FireClient(player, "abilityReady", Vector3.zero, AbilityService.abilityFor(model).name)
 		end
 	end
 end
@@ -94,7 +109,7 @@ local function blast(model: Model, radius: number, force: number, up: number, st
 		return 0
 	end
 	local count = 0
-	for _, enemy in Characters.enemiesNear(Characters.teamOf(model), root.Position, radius) do
+	for _, enemy in Characters.enemiesNear(Characters.teamOf(model), root.Position, radius, Characters.courtOf(model)) do
 		local eroot = Characters.root(enemy)
 		if eroot then
 			local dir = (eroot.Position - root.Position) * FLAT
@@ -117,7 +132,7 @@ function AbilityService.activate(model: Model): boolean
 	end
 	local root = Characters.root(model) :: BasePart
 	local persona = Persona.of(model)
-	local ability = Abilities.forPersona(persona.position, persona.hof)
+	local ability = AbilityService.abilityFor(model)
 	local name = Characters.displayName(model)
 	local team = Characters.teamOf(model)
 	local teamColor = if team then Config.TEAMS[team].color else Color3.new(1, 1, 1)
@@ -128,6 +143,10 @@ function AbilityService.activate(model: Model): boolean
 	if ability.id == "Legend" then
 		time = Config.LEGEND_TIME
 		title = Abilities.legendName(persona.name)
+		local owner = ownerOf(model)
+		if typeof(owner) == "Instance" then
+			owner:SetAttribute("HoopsLegendUsed", true)
+		end
 		for _, attr in { "LegendUntil", "UnstoppableUntil", "HeatUntil", "TurboUntil" } do
 			Characters.setFor(model, attr, time)
 		end
@@ -160,7 +179,8 @@ function AbilityService.activate(model: Model): boolean
 	Remotes.Effect:FireAllClients("ability", root.Position, ability.id)
 	-- Bots' abilities go in the feed with a small banner; players and legends get the big one.
 	local isPlayer = Players:GetPlayerFromCharacter(model) ~= nil
-	Remotes.Announce:FireAllClients(
+	Characters.announce(
+		Characters.courtOf(model),
 		name .. ": " .. title,
 		if ability.id == "Legend" then ability.color else teamColor,
 		not isPlayer and ability.id ~= "Legend"
@@ -183,7 +203,9 @@ function AbilityService.init()
 				bulldozers[model] = nil
 				continue
 			end
-			for _, enemy in Characters.enemiesNear(Characters.teamOf(model), root.Position, 3.6) do
+			for _, enemy in
+				Characters.enemiesNear(Characters.teamOf(model), root.Position, 3.6, Characters.courtOf(model))
+			do
 				if not Characters.isStunned(enemy) then
 					local eroot = Characters.root(enemy) :: BasePart
 					local dir = (eroot.Position - root.Position) * FLAT
@@ -201,11 +223,11 @@ function AbilityService.init()
 			return
 		end
 		acc -= 1
-		local phase = AbilityService.getPhase()
-		if phase ~= "Playing" and phase ~= "Overtime" then
-			return
-		end
 		for _, model in Characters.list() do
+			local phase = AbilityService.getPhase(Characters.courtOf(model))
+			if phase ~= "Playing" and phase ~= "Overtime" then
+				continue
+			end
 			-- Bots charge at half speed so the court isn't a constant fireworks show.
 			local rate = if Players:GetPlayerFromCharacter(model) then 1 else 0.5
 			AbilityService.add(model, Config.ABILITY_PASSIVE * rate)

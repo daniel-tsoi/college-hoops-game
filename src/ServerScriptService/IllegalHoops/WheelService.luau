@@ -1,6 +1,7 @@
 -- The join wheel: every time you step on the court you spin for who you play as.
--- Eight slices of college players; usually one is a Hall of Famer (2.5% each).
--- Land on a Hall of Famer and the card is yours in Build a College Basketball Squad.
+-- Eight slices of college players; usually one is a legend slice (2.5% each):
+-- a Hall of Famer or a non-college pro, drawn from both pools equally.
+-- Land on one and the card is yours in Build a College Basketball Squad.
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerScriptService = game:GetService("ServerScriptService")
 
@@ -9,10 +10,24 @@ local Config = require(Shared.IllegalHoops.Config)
 local Remotes = require(Shared.IllegalHoops.Remotes)
 local Database = require(Shared:WaitForChild("PlayerDatabase"))
 local Persona = require(script.Parent.Persona)
+local Characters = require(script.Parent.Characters)
 
 local WheelService = {}
 
 local rng = Random.new()
+
+-- Hall of Famers and non-college pros share the 2.5% legend slices.
+local SPECIAL = {}
+for _, card in Database.HOFPlayers do
+	table.insert(SPECIAL, card)
+end
+for _, card in Database.NonCollegePlayers do
+	table.insert(SPECIAL, card)
+end
+local function isSpecial(card: any): boolean
+	return card.rarity == "HOF" or card.sourceType == "NON_COLLEGE"
+end
+WheelService.isSpecial = isSpecial
 WheelService.forceHof = false -- Studio debug: next spin lands on a Hall of Famer
 
 local function pickHofCount(): number
@@ -47,12 +62,12 @@ end
 -- Returns the slices and the winning index.
 -- lucky: a Lucky Spin adds one more Hall of Fame slice.
 function WheelService.roll(lucky: boolean?): ({ any }, number)
-	local hofCount = math.min(pickHofCount() + (if lucky then 1 else 0), #Database.HOFPlayers)
+	local hofCount = math.min(pickHofCount() + (if lucky then 1 else 0), #SPECIAL)
 	if WheelService.forceHof then
 		hofCount = math.max(hofCount, 1)
 	end
 	local taken = {}
-	local hofs = sample(Database.HOFPlayers, hofCount, taken)
+	local hofs = sample(SPECIAL, hofCount, taken)
 	-- Mostly regular college cards, with the odd All-Star for spice.
 	local others = sample(Database.Players, Config.WHEEL_SLOTS - #hofs - 1, taken)
 	for _, card in sample(Database.AllStarPlayers, 1, taken) do
@@ -74,7 +89,7 @@ function WheelService.roll(lucky: boolean?): ({ any }, number)
 	if WheelService.forceHof and #hofs > 0 then
 		WheelService.forceHof = false
 		for i, card in slots do
-			if card.rarity == "HOF" then
+			if isSpecial(card) then
 				winner = i
 				break
 			end
@@ -82,7 +97,7 @@ function WheelService.roll(lucky: boolean?): ({ any }, number)
 	else
 		local roll = rng:NextNumber()
 		for i, card in slots do
-			roll -= if card.rarity == "HOF" then hofWeight else otherWeight
+			roll -= if isSpecial(card) then hofWeight else otherWeight
 			if roll <= 0 then
 				winner = i
 				break
@@ -110,7 +125,8 @@ function WheelService.spin(player: Player)
 			name = p.name,
 			position = p.position,
 			overall = p.overall,
-			hof = p.hof,
+			hof = p.hof or p.nonCollege, -- the client draws both as legend slices
+			nonCollege = p.nonCollege,
 			school = p.school,
 			stats = p.stats,
 		})
@@ -128,13 +144,15 @@ function WheelService.spin(player: Player)
 			return
 		end
 		Persona.set(player, won)
-		if won.hof then
-			Remotes.Announce:FireAllClients(
+		if won.hof or won.nonCollege then
+			local what = if won.hof then "Hall of Famer " else "non-college legend "
+			Characters.announce(
+				player:GetAttribute("HoopsCourt"),
 				player.DisplayName .. " PULLED " .. string.upper(won.name) .. "!",
 				Color3.fromRGB(255, 215, 60)
 			)
 			Remotes.Feed:FireAllClients(
-				player.DisplayName .. " unlocked Hall of Famer " .. won.name,
+				player.DisplayName .. " unlocked " .. what .. won.name,
 				Color3.fromRGB(255, 215, 60)
 			)
 			local fn = rewards()

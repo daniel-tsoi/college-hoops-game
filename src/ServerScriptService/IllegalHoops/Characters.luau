@@ -18,13 +18,20 @@ Characters.onHit = nil :: ((Model, Model, string) -> ())?
 
 local bots: { [Model]: string } = {}
 
+-- Bots live here so clients can list them (scoreboard / Tab stats).
+local botFolder = Instance.new("Folder")
+botFolder.Name = "IllegalHoopsBots"
+botFolder.Parent = workspace
+Characters.botFolder = botFolder
+
 PhysicsService:RegisterCollisionGroup("IllegalHoopsBall")
 PhysicsService:RegisterCollisionGroup("IllegalHoopsAthletes")
 PhysicsService:CollisionGroupSetCollidable("IllegalHoopsBall", "IllegalHoopsAthletes", false)
 
-function Characters.addBot(model: Model, team: string)
+function Characters.addBot(model: Model, team: string, court: string)
 	bots[model] = team
 	model:SetAttribute("Team", team)
+	model:SetAttribute("Court", court)
 end
 
 function Characters.removeBot(model: Model)
@@ -48,16 +55,33 @@ local function alive(model: Model?): boolean
 end
 Characters.alive = alive
 
-function Characters.list(): { Model }
+-- Court id of an athlete (players: attribute on the Player; bots: on the model).
+function Characters.courtOf(model: Model?): string?
+	if not model then
+		return nil
+	end
+	local player = Players:GetPlayerFromCharacter(model)
+	if player then
+		return if player:GetAttribute("HoopsTeam") then player:GetAttribute("HoopsCourt") else nil
+	end
+	return if bots[model] then model:GetAttribute("Court") else nil
+end
+
+-- Everyone on the court (`court` = nil lists every court).
+function Characters.list(court: string?): { Model }
 	local out = {}
 	for _, player in Players:GetPlayers() do
 		local char = player.Character
-		if alive(char) and player:GetAttribute("HoopsTeam") then
+		if
+			alive(char)
+			and player:GetAttribute("HoopsTeam")
+			and (court == nil or player:GetAttribute("HoopsCourt") == court)
+		then
 			table.insert(out, char :: Model)
 		end
 	end
 	for model in bots do
-		if alive(model) then
+		if alive(model) and (court == nil or model:GetAttribute("Court") == court) then
 			table.insert(out, model)
 		end
 	end
@@ -96,9 +120,10 @@ function Characters.stun(model: Model, seconds: number)
 end
 
 -- Enemies of `team` within `range` studs of `pos` (flat distance), nearest first.
-function Characters.enemiesNear(team: string?, pos: Vector3, range: number): { Model }
+-- `court` keeps the search on one court (courts can sit close together).
+function Characters.enemiesNear(team: string?, pos: Vector3, range: number, court: string?): { Model }
 	local found = {}
-	for _, model in Characters.list() do
+	for _, model in Characters.list(court) do
 		local root = Characters.root(model)
 		if root and Characters.teamOf(model) ~= team then
 			local d = (root.Position - pos) * Vector3.new(1, 0, 1)
@@ -175,6 +200,35 @@ function Characters.getStat(model: Model, stat: string): number
 	local player = Players:GetPlayerFromCharacter(model)
 	local holder: Instance = player or model
 	return holder:GetAttribute("Hoops" .. stat) or 0
+end
+
+-- Players on `court`, plus lobby players standing near it (spectators).
+function Characters.audience(court: string?): { Player }
+	local Courts = require(Shared.Courts)
+	local c = Courts.get(court)
+	local out = {}
+	for _, player in Players:GetPlayers() do
+		local on = player:GetAttribute("HoopsTeam") and player:GetAttribute("HoopsCourt")
+		if c == nil then
+			table.insert(out, player)
+		elseif on == court then
+			table.insert(out, player)
+		elseif not on then
+			local char = player.Character
+			local root = char and char:FindFirstChild("HumanoidRootPart") :: BasePart?
+			if root and Courts.inBounds(c, root.Position, Courts.FENCE + 30) then
+				table.insert(out, player)
+			end
+		end
+	end
+	return out
+end
+
+-- Big banner for everyone on (or watching) one court.
+function Characters.announce(court: string?, text: string, color: Color3?, small: boolean?)
+	for _, player in Characters.audience(court) do
+		Remotes.Announce:FireClient(player, text, color, small)
+	end
 end
 
 -- Short line in everyone's event feed.

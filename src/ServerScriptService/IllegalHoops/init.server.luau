@@ -1,5 +1,6 @@
 -- Illegal Hoops: a street-basketball side mode with shoves, tackles and dunks.
--- Players enter from the lobby button; the court sits far from the lobby.
+-- The park (several courts) sits in front of the lobby spawn; players walk onto
+-- pads or use the lobby button / court picker.
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Remotes = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("IllegalHoops").Remotes)
@@ -11,15 +12,16 @@ local DebugService = require(script.DebugService)
 local AbilityService = require(script.AbilityService)
 local ItemService = require(script.ItemService)
 local MoveService = require(script.MoveService)
+local FxService = require(script.FxService)
 
 CourtBuilder.build()
 BallService.init()
 AbilityService.init()
 ItemService.init()
 MatchService.init()
-DebugService.spawnBoxes = function()
+DebugService.spawnBoxes = function(court: string)
 	for _ = 1, 4 do
-		ItemService.spawnBox()
+		ItemService.spawnBox(court)
 	end
 end
 DebugService.endGame = MatchService.debugEnd
@@ -36,6 +38,12 @@ Remotes.Action.OnServerEvent:Connect(function(player: Player, action: unknown, a
 	elseif action == "Leave" then
 		MatchService.leave(player)
 		return
+	elseif action == "Queue" and typeof(arg) == "string" then
+		MatchService.queue(player, arg)
+		return
+	elseif action == "FxEquip" and typeof(arg) == "string" then
+		FxService.equip(player, arg)
+		return
 	end
 	if not player:GetAttribute("HoopsTeam") then
 		return
@@ -44,6 +52,12 @@ Remotes.Action.OnServerEvent:Connect(function(player: Player, action: unknown, a
 		BallService.shoot(model, if typeof(arg) == "number" and arg == arg then arg else 0)
 	elseif action == "Pass" then
 		BallService.pass(model, if typeof(arg) == "Vector3" then arg else nil)
+	elseif action == "Steal" then
+		BallService.steal(model)
+	elseif action == "Block" then
+		BallService.block(model)
+	elseif action == "Guard" then
+		model:SetAttribute("Guarding", if arg == true and not BallService.has(model) then true else nil)
 	elseif action == "Shove" then
 		CombatService.shove(model)
 	elseif action == "Tackle" then

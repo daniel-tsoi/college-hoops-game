@@ -1,13 +1,9 @@
--- Every tunable number for Illegal Hoops lives here. The street court is built
--- far from the College Hoops lobby, centred on ORIGIN.
+-- Every tunable number for Illegal Hoops lives here. Court positions and sizes
+-- live in Courts.luau (the park in front of the lobby spawn).
 
 local Config = {
-	-- Court (studs), relative to ORIGIN. Court surface top sits at y = 0.2.
-	ORIGIN = Vector3.new(3000, 0, 0),
-	COURT_LENGTH = 130,
-	COURT_WIDTH = 74,
+	-- Court surface top sits FLOOR_Y above each court's origin.
 	FLOOR_Y = 0.2,
-	HOOP_X = 59.5,
 	RIM_HEIGHT = 11,
 	RIM_RADIUS = 2.3,
 	THREE_RADIUS = 27, -- shots from this far are worth 3
@@ -63,13 +59,31 @@ local Config = {
 	WHEEL_SPIN_TIME = 4.2,
 	WHEEL_LUCKY_EVERY = 5, -- every 5th spin in a session adds a Hall of Fame slice
 
-	-- Signature ability meter (0-100). Press G when full.
-	ABILITY_PASSIVE = 1.2, -- per second while a game is on
-	ABILITY_PER_POINT = 9,
-	ABILITY_PER_HIT = 7, -- landing a shove or tackle
-	ABILITY_PER_STEAL = 10,
+	-- Signature ability meter (0-100). Press G when full. Tuned so a full meter
+	-- takes most of a game (about 2-3 minutes of play), not seconds.
+	ABILITY_PASSIVE = 0.3, -- per second while a game is on
+	ABILITY_PER_POINT = 3.5,
+	ABILITY_PER_HIT = 3, -- landing a shove or tackle
+	ABILITY_PER_STEAL = 5,
+	ABILITY_PER_BLOCK = 5,
+	ABILITY_PER_ASSIST = 3,
 	ABILITY_TIME = 8, -- position signatures
-	LEGEND_TIME = 18, -- Hall of Fame Legend Mode
+	LEGEND_TIME = 15, -- Hall of Fame / non-college Legend Mode, once per game
+
+	-- Defense
+	STEAL_RANGE = 5.5,
+	STEAL_COOLDOWN = 1.1,
+	STEAL_REACH_SLOW = 0.6, -- a missed swipe slows you this long (reach-in)
+	BLOCK_RANGE = 8.5,
+	BLOCK_WINDOW = 0.45, -- a block press stays live this long
+	BLOCK_LATE = 0.28, -- ...and can still catch a shot released this long ago
+	BLOCK_COOLDOWN = 1.4,
+	GUARD_SPEED = 0.88, -- guard stance speed multiplier
+
+	-- Inbounds and checks
+	INBOUND_TIME = 5, -- seconds before an inbound is passed in automatically
+	SCORE_PAUSE = 1.2, -- seconds between a bucket and the next inbound / check
+	ASSIST_WINDOW = 5,
 
 	-- Dribble moves (ball carrier)
 	HESI_COOLDOWN = 3,
@@ -94,24 +108,6 @@ local Config = {
 		Blue = { brick = BrickColor.new("Really blue"), color = Color3.fromRGB(52, 120, 235) },
 	},
 }
-
-local O = Config.ORIGIN
-Config.HOOPS = {
-	East = O + Vector3.new(Config.HOOP_X, Config.RIM_HEIGHT, 0),
-	West = O + Vector3.new(-Config.HOOP_X, Config.RIM_HEIGHT, 0),
-}
-
--- Which hoop each team shoots at. Red starts on the west side and attacks east.
-Config.ATTACKS = { Red = "East", Blue = "West" }
-Config.SPAWNS = {
-	Red = O + Vector3.new(-20, Config.FLOOR_Y, 0),
-	Blue = O + Vector3.new(20, Config.FLOOR_Y, 0),
-}
-
--- Unit vector from a hoop toward mid court.
-function Config.towardCenter(rim: Vector3): Vector3
-	return Vector3.new(if rim.X > O.X then -1 else 1, 0, 0)
-end
 
 function Config.otherTeam(team: string): string
 	return if team == "Red" then "Blue" else "Red"

@@ -13,22 +13,37 @@
 --   workspace:SetAttribute("IllegalHoopsDebug", "touch")      -- toggle the phone touch pad on desktop
 --   workspace:SetAttribute("IllegalHoopsDebug", "end")        -- end the current game now
 --   workspace:SetAttribute("IllegalHoopsDebug", "wheelstats") -- roll 20000 wheels and print the odds
+--   workspace:SetAttribute("IllegalHoopsDebug", "queue:OneA") -- walk player 1 onto a queue pad of that court
+--   workspace:SetAttribute("IllegalHoopsDebug", "fxall")      -- player 1 owns every score effect (not saved)
+--   workspace:SetAttribute("IllegalHoopsDebug", "fx:Galaxy")  -- equip a score effect on player 1
+--   workspace:SetAttribute("IllegalHoopsDebug", "leave")      -- player 1 leaves their court
+--   workspace:SetAttribute("IllegalHoopsDebug", "steal")      -- player 1 tries a steal / "block" a block
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
-local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("IllegalHoops").Config)
+local Shared = ReplicatedStorage:WaitForChild("Shared"):WaitForChild("IllegalHoops")
+local Config = require(Shared.Config)
+local Courts = require(Shared.Courts)
 local BallService = require(script.Parent.BallService)
 local BotService = require(script.Parent.BotService)
 local WheelService = require(script.Parent.WheelService)
 local AbilityService = require(script.Parent.AbilityService)
+local FxService = require(script.Parent.FxService)
 
 local DebugService = {}
 
+-- Court of player 1 (Main when they're not on one).
+local function p1Court(): string
+	local p = Players:GetPlayers()[1]
+	return (p and p:GetAttribute("HoopsCourt")) or "Main"
+end
+
 local function testBot(): Model?
-	BotService.setCount("Blue", 0)
-	BotService.setCount("Red", 1)
-	local bot = BotService.list("Red")[1]
+	local c = p1Court()
+	BotService.setCount(c, "Blue", 0)
+	BotService.setCount(c, "Red", 1)
+	local bot = BotService.list(c, "Red")[1]
 	if bot then
 		bot:SetAttribute("DebugFrozen", true)
 	end
@@ -36,10 +51,11 @@ local function testBot(): Model?
 end
 
 local function placeAndShoot(bot: Model, dist: number, charge: number): boolean
-	local rim = Config.HOOPS[Config.ATTACKS.Red]
+	local court = Courts.get(bot:GetAttribute("Court")) :: Courts.Court
+	local rim = Courts.rimFor(court, "Red")
 	local root = bot:FindFirstChild("HumanoidRootPart") :: BasePart
 	local hum = bot:FindFirstChildOfClass("Humanoid") :: Humanoid
-	local pos = rim * Vector3.new(1, 0, 1) + Config.towardCenter(rim) * dist + Vector3.new(0, Config.FLOOR_Y + 3, 0)
+	local pos = Vector3.new(rim.X, Courts.floorY(court) + 3, rim.Z) + Courts.towardCenter(court, rim) * dist
 	bot:PivotTo(CFrame.lookAt(pos, Vector3.new(rim.X, pos.Y, rim.Z)))
 	hum:MoveTo(pos)
 	root.Anchored = true
@@ -70,17 +86,16 @@ local function run(cmd: string)
 	local bots = string.match(cmd, "^bots:(%d+)$")
 	if bots then
 		BotService.override = tonumber(bots)
-		BotService.setCount("Red", tonumber(bots) :: number)
-		BotService.setCount("Blue", tonumber(bots) :: number)
+		BotService.setCount(p1Court(), "Red", tonumber(bots) :: number)
+		BotService.setCount(p1Court(), "Blue", tonumber(bots) :: number)
 	elseif cmd == "setup" then
 		-- Player 1 at the top of the key facing their hoop, with the ball.
 		local p = Players:GetPlayers()[1]
 		local team = p and p:GetAttribute("HoopsTeam")
 		if p and p.Character and team then
-			local rim = Config.HOOPS[Config.ATTACKS[team]]
-			local pos = rim * Vector3.new(1, 0, 1)
-				+ Config.towardCenter(rim) * 20
-				+ Vector3.new(0, Config.FLOOR_Y + 3.2, 0)
+			local court = Courts.get(p1Court()) :: Courts.Court
+			local rim = Courts.rimFor(court, team)
+			local pos = Vector3.new(rim.X, Courts.floorY(court) + 3.2, rim.Z) + Courts.towardCenter(court, rim) * 20
 			p.Character:PivotTo(CFrame.lookAt(pos, Vector3.new(rim.X, pos.Y, rim.Z)))
 			task.wait(0.3)
 			BallService.debugGive(p.Character)
@@ -158,10 +173,36 @@ local function run(cmd: string)
 	elseif cmd == "touch" then
 		-- Show the phone touch pad on desktop (toggle).
 		workspace:SetAttribute("IllegalHoopsForceTouch", not workspace:GetAttribute("IllegalHoopsForceTouch"))
+	elseif string.sub(cmd, 1, 6) == "queue:" then
+		local p = Players:GetPlayers()[1]
+		if p then
+			require(script.Parent.MatchService).queue(p, string.sub(cmd, 7))
+		end
+	elseif cmd == "leave" then
+		local p = Players:GetPlayers()[1]
+		if p then
+			require(script.Parent.MatchService).leave(p)
+		end
+	elseif cmd == "fxall" then
+		local p = Players:GetPlayers()[1]
+		if p then
+			FxService.debugGrantAll(p)
+		end
+	elseif string.sub(cmd, 1, 3) == "fx:" then
+		local p = Players:GetPlayers()[1]
+		if p then
+			FxService.debugGrantAll(p)
+			FxService.equip(p, string.sub(cmd, 4))
+		end
+	elseif cmd == "steal" or cmd == "block" then
+		local p = Players:GetPlayers()[1]
+		if p and p.Character then
+			print("[IllegalHoops] " .. cmd .. ": " .. tostring(BallService[cmd](p.Character)))
+		end
 	elseif cmd == "box" then
-		DebugService.spawnBoxes()
+		DebugService.spawnBoxes(p1Court())
 	elseif cmd == "end" then
-		DebugService.endGame()
+		DebugService.endGame(p1Court())
 	elseif cmd == "wheelstats" then
 		local hofWins, hofSlots, zero, two = 0, 0, 0, 0
 		local n = 20000
@@ -169,14 +210,14 @@ local function run(cmd: string)
 			local slots, win = WheelService.roll()
 			local count = 0
 			for _, card in slots do
-				if card.rarity == "HOF" then
+				if WheelService.isSpecial(card) then
 					count += 1
 				end
 			end
 			hofSlots += count
 			zero += if count == 0 then 1 else 0
 			two += if count == 2 then 1 else 0
-			hofWins += if slots[win].rarity == "HOF" then 1 else 0
+			hofWins += if WheelService.isSpecial(slots[win]) then 1 else 0
 		end
 		print(
 			string.format(
@@ -191,8 +232,8 @@ local function run(cmd: string)
 end
 
 -- Filled in by init.server (avoids requiring MatchService / ItemService here).
-DebugService.spawnBoxes = function() end
-DebugService.endGame = function() end
+DebugService.spawnBoxes = function(_court: string) end
+DebugService.endGame = function(_court: string) end
 
 -- Studio: if a DebugAutoplay module exists, run its commands once someone joins the court.
 local function autoplay()

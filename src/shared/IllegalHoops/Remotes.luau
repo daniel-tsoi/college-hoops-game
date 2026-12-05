@@ -3,11 +3,13 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
 local NAMES = {
-	"Action", -- client -> server: Join | Leave | Shoot(charge) | Pass(dir) | Shove | Tackle(dir) | Ability | Item | Move(kind, dir)
+	-- client -> server: Join | Leave | Queue(courtId) | Shoot(charge) | Pass(dir) | Steal | Block
+	-- | Guard(on) | Shove | Tackle(dir) | Ability | Item | Move(kind, dir) | FxEquip(fxId)
+	"Action",
 	"Knockback", -- server -> client: (velocity, stun)
 	"Dunk", -- server -> client: (rimPos, travel, hang)
-	"Announce", -- server -> clients on the court: (text, color?, small?)
-	"Effect", -- server -> clients on the court: (kind, position, extra?)
+	"Announce", -- server -> players on / watching one court: (text, color?, small?)
+	"Effect", -- server -> clients: (kind, position, extra?, who?) — clients skip far-away ones
 	"Wheel", -- server -> client: (slots, winIndex, spinTime)
 	"Feed", -- server -> clients: (text, color?) one line in the event feed
 	"Burst", -- server -> client: (velocity) a short shove of my own character (moves, items)

@@ -17,9 +17,15 @@ local Remotes = require(Shared.Remotes)
 local Motion = require(Shared.Motion)
 local Items = require(Shared.Items)
 local Abilities = require(Shared.Abilities)
+local Courts = require(Shared.Courts)
+local ScoreFx = require(Shared.ScoreFx)
+local ScoreFxPlayer = require(Shared.ScoreFxPlayer)
+local Poses = require(Shared.Poses)
+local StarterGui = game:GetService("StarterGui")
 
 local player = Players.LocalPlayer
-local gameState = ReplicatedStorage:WaitForChild("IllegalHoopsState")
+local stateRoot = ReplicatedStorage:WaitForChild("IllegalHoopsState")
+local ballFolder = workspace:WaitForChild("IllegalHoopsBalls")
 local camera = workspace.CurrentCamera
 local FLAT = Vector3.new(1, 0, 1)
 
@@ -39,8 +45,22 @@ local function parts(): (Humanoid?, BasePart?)
 	return char:FindFirstChildOfClass("Humanoid"), char:FindFirstChild("HumanoidRootPart") :: BasePart?
 end
 
+-- The court I'm on (Main when I'm in the lobby).
+local function myCourtId(): string
+	return player:GetAttribute("HoopsCourt") or "Main"
+end
+
+local function myCourt(): Courts.Court
+	return Courts.get(myCourtId()) or Courts.LIST[1]
+end
+
+-- Live state of my court (ReplicatedStorage.IllegalHoopsState.<court>).
+local function courtState(): Instance
+	return stateRoot:FindFirstChild(myCourtId()) or stateRoot
+end
+
 local function ball(): BasePart?
-	return workspace:FindFirstChild("IllegalHoopsBall") :: BasePart?
+	return ballFolder:FindFirstChild("Ball_" .. myCourtId()) :: BasePart?
 end
 
 local function hasBall(): boolean
@@ -79,7 +99,7 @@ local function distToMyHoop(): number?
 	if not team or not root then
 		return nil
 	end
-	local rim = Config.HOOPS[Config.ATTACKS[team]]
+	local rim = Courts.rimFor(myCourt(), team)
 	return ((rim - root.Position) * FLAT).Magnitude
 end
 
@@ -108,7 +128,18 @@ local function persona(): any?
 		return nil
 	end
 	local ok, data = pcall(HttpService.JSONDecode, HttpService, raw)
-	return if ok then data else nil
+	if ok and typeof(data) == "table" then
+		-- Hall of Famers and non-college pros both play as legends.
+		data.legend = data.hof == true or data.nonCollege == true
+		return data
+	end
+	return nil
+end
+
+-- My signature ability right now (Legend Mode is once per game).
+local function myAbility(p: any?): Abilities.Ability
+	local legendNow = p and p.legend and not player:GetAttribute("HoopsLegendUsed")
+	return Abilities.forPersona(p and p.position, legendNow)
 end
 
 --------------------------------------------------------------------------------
@@ -122,14 +153,15 @@ local function fontOr(name: string, fallback: Enum.Font): Enum.Font
 	return if ok and f then f else fallback
 end
 
-local DISPLAY = fontOr("Bangers", Enum.Font.GothamBlack) -- big street headlines
-local HEAVY = Enum.Font.GothamBlack
-local BOLD = Enum.Font.GothamBold
+-- Chunky game type: Luckiest Guy for headlines, Fredoka One for everything else.
+local DISPLAY = fontOr("LuckiestGuy", Enum.Font.GothamBlack)
+local HEAVY = fontOr("FredokaOne", Enum.Font.GothamBlack)
+local BOLD = fontOr("FredokaOne", Enum.Font.GothamBold)
 local BODY = Enum.Font.GothamMedium
 
-local INK = Color3.fromRGB(14, 14, 18)
-local PANEL = Color3.fromRGB(22, 22, 28)
-local LINE = Color3.fromRGB(58, 58, 70)
+local INK = Color3.fromRGB(12, 10, 20)
+local PANEL = Color3.fromRGB(34, 30, 52)
+local LINE = Color3.fromRGB(12, 10, 20)
 local MUTED = Color3.fromRGB(165, 165, 180)
 local ORANGE = Color3.fromRGB(255, 140, 40)
 local GOLD = Color3.fromRGB(255, 210, 70)
@@ -182,21 +214,87 @@ end
 
 local function textStroke(parent: Instance, thickness: number?)
 	return new("UIStroke", {
-		Thickness = thickness or 2,
+		Thickness = (thickness or 2) + 0.5,
 		Color = INK,
 		ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual,
 		Parent = parent,
 	})
 end
 
+-- Game-style panel: rounded, a light-to-dark gradient, thick black outline and a
+-- darker "lip" along the bottom edge so it reads as a raised tile.
 local function panel(props: { [string]: any }): Frame
-	props.BackgroundColor3 = props.BackgroundColor3 or PANEL
-	props.BackgroundTransparency = props.BackgroundTransparency or 0.08
+	local base = props.BackgroundColor3 or PANEL
+	props.BackgroundColor3 = base
+	props.BackgroundTransparency = props.BackgroundTransparency or 0.02
 	props.BorderSizePixel = 0
 	local f = new("Frame", props)
-	corner(f, 6)
-	outline(f, 1, LINE, 0.2)
+	corner(f, 10)
+	outline(f, 2.5, INK, 0)
+	new("UIGradient", {
+		Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(150, 150, 165)),
+		Rotation = 90,
+		Parent = f,
+	})
+	local lip = new("Frame", {
+		Name = "Lip",
+		AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.fromScale(0, 1),
+		Size = UDim2.new(1, 0, 0, 4),
+		BackgroundColor3 = Color3.new(0, 0, 0),
+		BackgroundTransparency = 0.55,
+		BorderSizePixel = 0,
+		ZIndex = (props.ZIndex or 1),
+		Parent = f,
+	})
+	new("UICorner", { CornerRadius = UDim.new(0, 10), Parent = lip })
 	return f
+end
+
+local playClick: () -> () = function() end
+
+-- Chunky game button: coloured, gradient, black outline, lip, click sound.
+local function gameButton(props: { [string]: any }, color: Color3): TextButton
+	props.BackgroundColor3 = color
+	props.BorderSizePixel = 0
+	props.AutoButtonColor = false
+	props.Font = props.Font or DISPLAY
+	props.TextColor3 = props.TextColor3 or Color3.new(1, 1, 1)
+	local parent = props.Parent
+	props.Parent = nil
+	local b = new("TextButton", props)
+	b:SetAttribute("NoButtonDepth", true)
+	b.Parent = parent
+	corner(b, 10)
+	outline(b, 2.5, INK, 0)
+	new("UIGradient", {
+		Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(165, 165, 175)),
+		Rotation = 90,
+		Parent = b,
+	})
+	new("UIStroke", {
+		Thickness = 2,
+		Color = INK,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual,
+		Parent = b,
+	})
+	local scale = new("UIScale", { Parent = b })
+	b.MouseEnter:Connect(function()
+		TweenService:Create(scale, TweenInfo.new(0.12, Enum.EasingStyle.Back), { Scale = 1.06 }):Play()
+	end)
+	b.MouseLeave:Connect(function()
+		TweenService:Create(scale, TweenInfo.new(0.12), { Scale = 1 }):Play()
+	end)
+	b.MouseButton1Down:Connect(function()
+		TweenService:Create(scale, TweenInfo.new(0.06), { Scale = 0.94 }):Play()
+	end)
+	b.MouseButton1Up:Connect(function()
+		TweenService:Create(scale, TweenInfo.new(0.1, Enum.EasingStyle.Back), { Scale = 1 }):Play()
+	end)
+	b.Activated:Connect(function()
+		playClick()
+	end)
+	return b
 end
 
 -- A light keyboard key with a darker bottom edge.
@@ -324,6 +422,18 @@ end
 local function tickSound()
 	sfx("click", 1.2, nil, 0.7)
 end
+playClick = function()
+	sfx("click", 1, nil, 0.8)
+end
+
+-- Rarity stingers layered on the swish (higher rarity, bigger sound).
+local RARITY_SFX: { [string]: { { any } } } = {
+	Common = { { "bright", 1.1 } },
+	Rare = { { "bright", 1.3 }, { "pop", 1.2 } },
+	Epic = { { "zap", 1.2 }, { "bright", 1.5 } },
+	Legendary = { { "fire", 1 }, { "thunder", 1.3 }, { "bright", 1.6 } },
+	Mythical = { { "thunder", 0.8 }, { "slam", 1.4 }, { "bright", 1.8 }, { "coin", 1 } },
+}
 local function pingSound(pitch: number?)
 	sfx("bright", pitch)
 end
@@ -350,9 +460,10 @@ local function teamBlock(team: string, x: number): TextLabel
 		BorderSizePixel = 0,
 		Parent = board,
 	})
-	corner(block, 6)
+	corner(block, 10)
+	outline(block, 3, INK, 0)
 	new("UIGradient", {
-		Color = ColorSequence.new(WHITE, Color3.fromRGB(150, 150, 150)),
+		Color = ColorSequence.new(WHITE, Color3.fromRGB(140, 140, 150)),
 		Rotation = 90,
 		Parent = block,
 	})
@@ -403,16 +514,28 @@ local phaseLabel = label({
 })
 
 local possession = label({
-	Size = UDim2.fromOffset(240, 22),
-	Position = UDim2.new(0.5, -120, 0, 68),
-	BackgroundTransparency = 0.15,
+	Size = UDim2.fromOffset(260, 24),
+	Position = UDim2.new(0.5, -130, 0, 68),
+	BackgroundTransparency = 0.05,
 	BackgroundColor3 = INK,
 	Text = "",
-	TextSize = 13,
+	TextSize = 15,
 	Font = BOLD,
 	Parent = gui,
 })
-corner(possession, 11)
+corner(possession, 12)
+outline(possession, 2, Color3.fromRGB(255, 255, 255), 0.7)
+-- Court name + "clear it" / inbound callouts under the possession pill.
+local courtTag = label({
+	Size = UDim2.fromOffset(260, 18),
+	Position = UDim2.new(0.5, -130, 0, 95),
+	Text = "",
+	TextSize = 14,
+	Font = DISPLAY,
+	TextColor3 = GOLD,
+	Parent = gui,
+})
+textStroke(courtTag, 1.5)
 
 --------------------------------------------------------------------------------
 -- Event feed (top left)
@@ -497,21 +620,14 @@ local teamTag = label({
 })
 textStroke(teamTag, 1.5)
 
-local leaveButton = new("TextButton", {
+local leaveButton = gameButton({
 	Name = "Leave",
 	Text = "LEAVE COURT",
-	Size = UDim2.fromOffset(140, 32),
+	Size = UDim2.fromOffset(140, 34),
 	Position = UDim2.new(1, -152, 0, 36),
-	BackgroundColor3 = INK,
-	BackgroundTransparency = 0.1,
-	TextColor3 = WHITE,
-	Font = BOLD,
-	TextSize = 13,
-	AutoButtonColor = true,
+	TextSize = 16,
 	Parent = gui,
-})
-corner(leaveButton, 6)
-outline(leaveButton, 1, LINE)
+}, Color3.fromRGB(220, 60, 70))
 
 --------------------------------------------------------------------------------
 -- Announcements, pops, shot meter
@@ -737,9 +853,10 @@ local function refreshCard()
 			if p.school then " · " .. string.upper(p.school) else ""
 		)
 		else "SPINNING THE WHEEL…"
-	hofBadge.Visible = p ~= nil and p.hof == true
-	cardStroke.Color = if p and p.hof then GOLD else LINE
-	cardStroke.Thickness = if p and p.hof then 2 else 1
+	hofBadge.Visible = p ~= nil and p.legend == true
+	hofBadge.Text = if p and p.nonCollege then "PRO" else "HOF"
+	cardStroke.Color = if p and p.legend then GOLD else INK
+	cardStroke.Thickness = if p and p.legend then 3 else 2.5
 	for _, stat in STATS do
 		local v = stats[stat.key] or 66
 		statValues[stat.key].Text = tostring(v)
@@ -810,9 +927,12 @@ chip("Q", "PASS", true)
 chip("Z", "HESI", true, "Move")
 chip("X", "STEP-BACK", true, "Move")
 chip("C", "SPIN", true, "Move")
+chip("LMB", "STEAL", false, "Steal")
+chip("E", "BLOCK", false, "Block")
+chip("Q", "GUARD", false)
 chip("F", "SHOVE", nil, "Shove")
 chip("R", "TACKLE", false, "Tackle")
-chip("SHIFT", "SPRINT", nil)
+chip("TAB", "STATS", nil)
 
 -- Ability bar
 local ability = panel({
@@ -913,7 +1033,11 @@ player:GetAttributeChangedSignal("HoopsItem"):Connect(refreshItem)
 -- Join wheel
 --------------------------------------------------------------------------------
 
-local wheelGui = new("ScreenGui", {
+local wheelGui: ScreenGui
+local results: Frame
+local bumpWheel: () -> ()
+do
+wheelGui = new("ScreenGui", {
 	Name = "HoopsWheel",
 	ResetOnSpawn = false,
 	DisplayOrder = 40,
@@ -1252,9 +1376,9 @@ end)
 -- Results screen
 --------------------------------------------------------------------------------
 
-local results = panel({
-	Size = UDim2.fromOffset(460, 330),
-	Position = UDim2.new(0.5, -230, 0.5, -150),
+results = panel({
+	Size = UDim2.fromOffset(520, 380),
+	Position = UDim2.new(0.5, -260, 0.5, -175),
 	BackgroundColor3 = INK,
 	Visible = false,
 	ZIndex = 10,
@@ -1288,9 +1412,19 @@ local resultsList = new("Frame", {
 	Parent = results,
 })
 new("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder, Parent = resultsList })
+local resultsFx = label({
+	Size = UDim2.new(1, -20, 0, 26),
+	Position = UDim2.new(0, 10, 1, -76),
+	Text = "",
+	TextSize = 20,
+	Font = DISPLAY,
+	ZIndex = 11,
+	Parent = results,
+})
+textStroke(resultsFx, 1.5)
 local resultsCash = label({
 	Size = UDim2.new(1, 0, 0, 30),
-	Position = UDim2.new(0, 0, 1, -40),
+	Position = UDim2.new(0, 0, 1, -44),
 	Text = "",
 	TextSize = 22,
 	Font = DISPLAY,
@@ -1310,7 +1444,7 @@ local function resultRow(order: number, cols: { string }, color: Color3, bold: b
 		ZIndex = 11,
 		Parent = resultsList,
 	})
-	local widths = { 0.36, 0.36, 0.14, 0.14 }
+	local widths = { 0.3, 0.3, 0.1, 0.1, 0.1, 0.1 }
 	local x = 0
 	for i, text in cols do
 		label({
@@ -1355,8 +1489,9 @@ Remotes.Results.OnClientEvent:Connect(function(summary: any)
 		then string.format("%s WINS  %d–%d", string.upper(winner), summary.red or 0, summary.blue or 0)
 		else string.format("DRAW  %d–%d", summary.red or 0, summary.blue or 0)
 	resultsTitle.TextColor3 = if winner and Config.TEAMS[winner] then Config.TEAMS[winner].color else WHITE
-	resultsMvp.Text = if summary.mvp then "MVP: " .. string.upper(summary.mvp) else ""
-	resultRow(0, { "BALLER", "PLAYING AS", "PTS", "HITS" }, MUTED, true)
+	resultsMvp.Text = (if summary.mvp then "MVP: " .. string.upper(summary.mvp) else "")
+		.. (if summary.stays then string.format("  ·  YOU STAY ON (x%d)", summary.streak or 1) else "")
+	resultRow(0, { "BALLER", "PLAYING AS", "PTS", "AST", "STL", "BLK" }, MUTED, true)
 	for i, line in summary.lines or {} do
 		if i > 8 then
 			break
@@ -1367,10 +1502,29 @@ Remotes.Results.OnClientEvent:Connect(function(summary: any)
 			name,
 			(if line.hof then "★ " else "") .. (line.card or ""),
 			tostring(line.pts or 0),
-			tostring(line.hits or 0),
+			tostring(line.ast or 0),
+			tostring(line.stl or 0),
+			tostring(line.blk or 0),
 		}, color)
 	end
 	resultsCash.Text = if summary.cash then "+" .. fmtCash(summary.cash) .. " TO YOUR COLLEGE HOOPS WALLET" else ""
+	resultsFx.Text = ""
+	local drop = summary.fx
+	if typeof(drop) == "table" and ScoreFx.RARITIES[drop.rarity] then
+		local rarity = ScoreFx.RARITIES[drop.rarity]
+		task.delay(1.8, function()
+			if token ~= resultsToken then
+				return
+			end
+			resultsFx.Text = "NEW SCORE EFFECT: " .. string.upper(drop.rarity) .. " " .. string.upper(drop.name or "")
+			resultsFx.TextColor3 = rarity.color
+			for i, clip in RARITY_SFX[drop.rarity] or {} do
+				task.delay((i - 1) * 0.12, function()
+					sfx(clip[1], clip[2])
+				end)
+			end
+		end)
+	end
 	results.Visible = true
 	sfx("buzzer")
 	if summary.cash then
@@ -1384,6 +1538,11 @@ Remotes.Results.OnClientEvent:Connect(function(summary: any)
 		end
 	end)
 end)
+
+bumpWheel = function()
+	wheelToken += 1
+end
+end
 
 --------------------------------------------------------------------------------
 -- Announcements & effects
@@ -1458,7 +1617,8 @@ end
 
 -- A flat expanding ring on the floor (thunder, quake, slams).
 local function ring(pos: Vector3, color: Color3, radius: number)
-	local floorY = Config.ORIGIN.Y + Config.FLOOR_Y + 0.1
+	local here = Courts.at(pos) or myCourt()
+	local floorY = Courts.floorY(here) + 0.1
 	local r = new("Part", {
 		Anchored = true,
 		CanCollide = false,
@@ -1514,6 +1674,7 @@ Remotes.Feed.OnClientEvent:Connect(function(text: string, color: Color3?)
 	end
 end)
 
+do
 local SHOT_POP = {
 	layup = "LAYUP",
 	reverse = "REVERSE LAYUP",
@@ -1526,6 +1687,12 @@ local SHOT_POP = {
 local EFFECT_SFX: { [string]: { any } } = {
 	score = { "swish", 1 },
 	slam = { "slam", 1 },
+	steal = { "pop", 1.3 },
+	stealMiss = { "whoosh", 1.5 },
+	block = { "impact", 0.8 },
+	inbound = { "buzzer", 1.6 },
+	check = { "click", 0.7 },
+	cleared = { "bright", 1.2 },
 	shove = { "hit", 1.1 },
 	tackle = { "whoosh", 0.8 },
 	tackleHit = { "impact", 1 },
@@ -1546,8 +1713,53 @@ local ITEM_SFX: { [string]: { any } } = {
 	Banana = { "pop", 0.6 },
 }
 
-Remotes.Effect.OnClientEvent:Connect(function(kind: string, pos: Vector3, extra: any)
-	if not onCourt() then
+-- Score effect banner: "LEGENDARY · INFERNO" slides in for the scorer's cosmetic.
+local fxBanner = label({
+	Size = UDim2.fromOffset(420, 34),
+	Position = UDim2.new(0.5, -210, 0.21, 74),
+	Text = "",
+	TextSize = 26,
+	Font = DISPLAY,
+	TextTransparency = 1,
+	Parent = gui,
+})
+local fxBannerStroke = textStroke(fxBanner, 2.5)
+fxBannerStroke.Transparency = 1
+local fxBannerToken = 0
+local function showFxBanner(text: string, color: Color3)
+	fxBannerToken += 1
+	local token = fxBannerToken
+	fxBanner.Text = text
+	fxBanner.TextColor3 = color
+	fxBanner.TextTransparency = 0
+	fxBannerStroke.Transparency = 0
+	fxBanner.Size = UDim2.fromOffset(500, 44)
+	TweenService:Create(fxBanner, TweenInfo.new(0.25, Enum.EasingStyle.Back), { Size = UDim2.fromOffset(420, 34) })
+		:Play()
+	task.delay(1.8, function()
+		if token == fxBannerToken then
+			TweenService:Create(fxBanner, TweenInfo.new(0.4), { TextTransparency = 1 }):Play()
+			TweenService:Create(fxBannerStroke, TweenInfo.new(0.4), { Transparency = 1 }):Play()
+		end
+	end)
+end
+
+-- Effects play for everyone on the court and for spectators close enough to see.
+local function canSee(pos: Vector3?): boolean
+	if onCourt() then
+		return true
+	end
+	return pos ~= nil and (camera.CFrame.Position - pos).Magnitude < 220
+end
+
+Remotes.Effect.OnClientEvent:Connect(function(kind: string, pos: Vector3, extra: any, who: Model?)
+	if not canSee(if typeof(pos) == "Vector3" then pos else nil) then
+		return
+	end
+	if kind == "pose" then
+		if typeof(who) == "Instance" and typeof(extra) == "string" and Poses.has(extra) then
+			Poses.play(who, extra)
+		end
 		return
 	end
 	local at = if typeof(pos) == "Vector3" then pos else nil
@@ -1564,9 +1776,25 @@ Remotes.Effect.OnClientEvent:Connect(function(kind: string, pos: Vector3, extra:
 		sfx(clip[1], clip[2], at)
 	end
 	if kind == "score" then
-		local color = Config.TEAMS[extra] and Config.TEAMS[extra].color or WHITE
-		burst(pos, color, 80, 30)
-		burst(pos, WHITE, 30, 18)
+		local info = if typeof(extra) == "table" then extra else { team = extra }
+		local color = Config.TEAMS[info.team] and Config.TEAMS[info.team].color or WHITE
+		local here = Courts.at(pos) or myCourt()
+		ScoreFxPlayer.play(info.fx, pos, color, Courts.floorY(here), who)
+		local fx = ScoreFx.get(info.fx)
+		if fx then
+			local rarity = ScoreFx.RARITIES[fx.rarity]
+			for i, clip in RARITY_SFX[fx.rarity] or {} do
+				task.delay((i - 1) * 0.12, function()
+					sfx(clip[1], clip[2], pos)
+				end)
+			end
+			if onCourt() then
+				showFxBanner(string.upper(fx.rarity) .. " · " .. string.upper(fx.name), rarity.color)
+			end
+			if rarity.rank >= 4 and nearMe(pos, 60) then
+				shake(0.8, 0.5)
+			end
+		end
 		if nearMe(pos, 30) then
 			shake(0.4, 0.4)
 		end
@@ -1656,8 +1884,78 @@ Remotes.Effect.OnClientEvent:Connect(function(kind: string, pos: Vector3, extra:
 		end
 	elseif kind == "slip" then
 		burst(pos, Color3.fromRGB(255, 225, 60), 20, 12)
+	elseif kind == "steal" then
+		burst(pos, Color3.fromRGB(120, 200, 255), 30, 16)
+		if who == character() then
+			pop("STOLEN!", Color3.fromRGB(120, 200, 255))
+		end
+	elseif kind == "stealMiss" then
+		if who == character() then
+			pop("REACH!", Color3.fromRGB(255, 120, 120))
+		end
+	elseif kind == "block" then
+		burst(pos + Vector3.new(0, 4, 0), Color3.fromRGB(190, 120, 255), 45, 24)
+		ring(pos, Color3.fromRGB(190, 120, 255), 9)
+		if nearMe(pos, 25) then
+			shake(0.7, 0.3)
+		end
+		if who == character() then
+			pop("BLOCKED!", Color3.fromRGB(190, 120, 255))
+		end
+	elseif kind == "blockMiss" then
+		if who == character() then
+			pop("MISTIMED", MUTED)
+		end
+	elseif kind == "inbound" then
+		ring(pos, Config.TEAMS[extra] and Config.TEAMS[extra].color or WHITE, 6)
+		if who == character() then
+			pop("INBOUND · PASS IT IN", GOLD)
+		end
+	elseif kind == "check" then
+		ring(pos, Config.TEAMS[extra] and Config.TEAMS[extra].color or WHITE, 5)
+		if who == character() then
+			pop("CHECK BALL", GOLD)
+		end
+	elseif kind == "cleared" then
+		ring(pos, Color3.fromRGB(90, 230, 150), 5)
+		if who == character() then
+			pop("CLEARED", Color3.fromRGB(90, 230, 150))
+		end
 	end
 end)
+
+-- Held poses (guard stance, inbounding) for everyone I can see.
+task.spawn(function()
+	while true do
+		task.wait(0.15)
+		local list = {}
+		for _, p in Players:GetPlayers() do
+			if p.Character and p:GetAttribute("HoopsTeam") then
+				table.insert(list, p.Character)
+			end
+		end
+		local bots = workspace:FindFirstChild("IllegalHoopsBots")
+		if bots then
+			for _, m in bots:GetChildren() do
+				if m:IsA("Model") then
+					table.insert(list, m)
+				end
+			end
+		end
+		for _, m in list do
+			local root = m:FindFirstChild("HumanoidRootPart") :: BasePart?
+			if root and (camera.CFrame.Position - root.Position).Magnitude < 200 then
+				local want = if m:GetAttribute("Inbounding")
+					then "inbound"
+					elseif m:GetAttribute("Guarding") then "guard"
+					else nil
+				Poses.hold(m, want)
+			end
+		end
+	end
+end)
+
+end
 
 --------------------------------------------------------------------------------
 -- Server-driven motion of my own character
@@ -1694,9 +1992,44 @@ end)
 -- Controls
 --------------------------------------------------------------------------------
 
-local cooldownUntil = { Shove = 0, Tackle = 0, Move = 0 }
+local onStats: (string, Enum.UserInputState, any) -> any
+local cooldownUntil = { Shove = 0, Tackle = 0, Move = 0, Steal = 0, Block = 0 }
 local stamina = 100
 local sprintHeld = false
+local guarding = false
+
+-- Defense without the ball: reach for a steal, or jump to block. Blocks are
+-- all timing: press as the shooter goes up (the window is short).
+local function defend(kind: string)
+	if stunned() or os.clock() < cooldownUntil[kind] then
+		return
+	end
+	local me = character()
+	if me and me:GetAttribute("Inbounding") then
+		return
+	end
+	cooldownUntil[kind] = os.clock() + (if kind == "Steal" then Config.STEAL_COOLDOWN else Config.BLOCK_COOLDOWN)
+	if kind == "Block" then
+		local hum = parts()
+		if hum then
+			hum.Jump = true
+		end
+	end
+	Remotes.Action:FireServer(kind)
+end
+
+local function setGuard(on: boolean)
+	if guarding == on then
+		return
+	end
+	guarding = on
+	Remotes.Action:FireServer("Guard", on)
+end
+
+local BLOCK_KEYS = {
+	[Enum.KeyCode.E] = true,
+	[Enum.KeyCode.ButtonR2] = true,
+}
 
 local function releaseShot()
 	if not charging then
@@ -1713,9 +2046,19 @@ local function releaseShot()
 	Remotes.Action:FireServer("Shoot", charge)
 end
 
-local function onShoot(_, inputState: Enum.UserInputState)
+local function onShoot(actionName: string, inputState: Enum.UserInputState, input: InputObject?)
 	if inputState == Enum.UserInputState.Begin then
-		if not hasBall() or stunned() then
+		if not hasBall() then
+			-- No ball: LMB steals, E / R2 blocks (touch: the button decides).
+			local key = input and input.KeyCode
+			if actionName == "HoopsBlock" or (key and BLOCK_KEYS[key]) then
+				defend("Block")
+			else
+				defend("Steal")
+			end
+			return Enum.ContextActionResult.Sink
+		end
+		if stunned() then
 			return Enum.ContextActionResult.Pass
 		end
 		local dist = distToMyHoop()
@@ -1738,6 +2081,15 @@ local function onShoot(_, inputState: Enum.UserInputState)
 end
 
 local function onPass(_, inputState: Enum.UserInputState)
+	-- No ball: hold to get in guard stance.
+	if not hasBall() then
+		if inputState == Enum.UserInputState.Begin then
+			setGuard(true)
+		elseif inputState == Enum.UserInputState.End or inputState == Enum.UserInputState.Cancel then
+			setGuard(false)
+		end
+		return Enum.ContextActionResult.Pass
+	end
 	if inputState == Enum.UserInputState.Begin and hasBall() and not stunned() then
 		charging = false
 		meter.Visible = false
@@ -1842,6 +2194,8 @@ local function touchMode(): boolean
 		or workspace:GetAttribute("IllegalHoopsForceTouch") == true
 end
 
+local updatePad: () -> ()
+do
 local pad = new("Frame", {
 	Name = "TouchPad",
 	Size = UDim2.fromScale(1, 1),
@@ -1970,14 +2324,28 @@ local SKY = Color3.fromRGB(120, 200, 255)
 local MINT = Color3.fromRGB(90, 230, 150)
 
 padButton("HoopsShoot", "SHOOT", 88, Vector2.new(-100, 8), ORANGE, onShoot, withBall)
-padButton("HoopsTackle", "TACKLE", 88, Vector2.new(-100, 8), RED, onTackle, withoutBall)
+padButton("HoopsSteal", "STEAL", 88, Vector2.new(-100, 8), SKY, onShoot, withoutBall)
+padButton("HoopsBlock", "BLOCK", 62, Vector2.new(-180, 18), Color3.fromRGB(190, 120, 255), onShoot, withoutBall)
 padButton("HoopsPass", "PASS", 62, Vector2.new(-180, 18), SKY, onPass, withBall)
-padButton("HoopsShove", "SHOVE", 62, Vector2.new(-180, 18), RED, onShove)
+padButton("HoopsTackle", "TACKLE", 52, Vector2.new(-80, -98), RED, onTackle, withoutBall)
+padButton("HoopsShove", "SHOVE", 52, Vector2.new(-196, -52), RED, onShove)
+-- Guard is a toggle on touch (no spare thumb to hold it).
+padButton("HoopsGuard", "GUARD", 52, Vector2.new(-140, -82), MINT, function(_, state)
+	if state == Enum.UserInputState.Begin then
+		setGuard(not guarding)
+		tickSound()
+	end
+end, withoutBall)
 padButton("HoopsHesi", "HESI", 52, Vector2.new(-196, -52), WHITE, onMove, withBall)
 padButton("HoopsStepBack", "STEP", 52, Vector2.new(-140, -82), WHITE, onMove, withBall)
 padButton("HoopsSpin", "SPIN", 52, Vector2.new(-80, -98), WHITE, onMove, withBall)
 padButton("HoopsSprint", "RUN", 52, Vector2.new(-258, 20), MINT, onTouchRun)
 padButton("HoopsAbility", "G", 66, Vector2.new(0, -104), GOLD, onAbility)
+padButton("HoopsStatsPad", "TAB", 44, Vector2.new(-258, -40), MUTED, function(_, state)
+	if state == Enum.UserInputState.Begin and onStats then
+		onStats("HoopsStats", state, nil)
+	end
+end)
 padButton("HoopsItem", "?", 58, Vector2.new(0, -180), MUTED, onItem)
 -- With the ball the shove button moves out of the pass slot.
 padButtons.HoopsShove.show = withoutBall
@@ -2003,7 +2371,7 @@ local boardScale = new("UIScale", { Parent = board })
 local CARD_HOME = card.Position
 local FEED_HOME = feed.Position
 
-local function updatePad()
+updatePad = function()
 	local on = touchMode()
 	local view = gui.AbsoluteSize
 	local small = math.min(view.X, view.Y) <= 500
@@ -2037,8 +2405,12 @@ local function updatePad()
 	local dist = distToMyHoop()
 	shoot.text.Text = if dist and dist <= dunkRange() then "DUNK" else "SHOOT"
 
+	local guardButton = padButtons.HoopsGuard
+	guardButton.stroke.Thickness = if guarding then 5 else 3
+	guardButton.sub.Text = if guarding then "ON" else ""
+
 	-- Cooldowns
-	for name, cd in { HoopsShove = "Shove", HoopsTackle = "Tackle" } do
+	for name, cd in { HoopsShove = "Shove", HoopsTackle = "Tackle", HoopsSteal = "Steal", HoopsBlock = "Block" } do
 		local left = cooldownUntil[cd] - os.clock()
 		padButtons[name].sub.Text = if left > 0 then string.format("%.0f", math.ceil(left)) else ""
 	end
@@ -2059,7 +2431,7 @@ local function updatePad()
 	local char = character()
 	local remaining = (char and char:GetAttribute("AbilityUntil") or 0) - now()
 	local p = persona()
-	local ab = Abilities.forPersona(p and p.position, p and p.hof)
+	local ab = myAbility(p)
 	abilityButton.stroke.Color = ab.color
 	if remaining > 0 then
 		abilityButton.text.Text = string.format("%.0f", math.ceil(remaining))
@@ -2085,6 +2457,297 @@ local function updatePad()
 	itemButton.sub.Text = if item then string.upper(item.name) else "ITEM"
 end
 
+--------------------------------------------------------------------------------
+-- Tab: box score for my court and my score-effect collection
+--------------------------------------------------------------------------------
+
+end
+
+local statsPanel: Frame
+do
+statsPanel = panel({
+	Name = "Stats",
+	Size = UDim2.fromOffset(600, 430),
+	Position = UDim2.new(0.5, -300, 0.5, -215),
+	BackgroundColor3 = PANEL,
+	Visible = false,
+	ZIndex = 30,
+	Parent = gui,
+})
+local statsScale = new("UIScale", { Parent = statsPanel })
+local statsTitle = label({
+	Size = UDim2.new(1, -20, 0, 36),
+	Position = UDim2.fromOffset(14, 8),
+	Text = "BOX SCORE",
+	TextSize = 30,
+	Font = DISPLAY,
+	TextXAlignment = Enum.TextXAlignment.Left,
+	ZIndex = 31,
+	Parent = statsPanel,
+})
+textStroke(statsTitle, 2)
+label({
+	Size = UDim2.fromOffset(200, 20),
+	Position = UDim2.new(1, -214, 0, 16),
+	Text = "TAB TO CLOSE",
+	TextSize = 13,
+	Font = BOLD,
+	TextColor3 = MUTED,
+	TextXAlignment = Enum.TextXAlignment.Right,
+	ZIndex = 31,
+	Parent = statsPanel,
+})
+local statsList = new("Frame", {
+	Size = UDim2.new(1, -24, 0, 226),
+	Position = UDim2.fromOffset(12, 50),
+	BackgroundTransparency = 1,
+	ZIndex = 31,
+	Parent = statsPanel,
+})
+new("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder, Parent = statsList })
+
+local STAT_COLS = { 0.3, 0.3, 0.08, 0.08, 0.08, 0.08, 0.08 }
+local function statsRow(order: number, cols: { string }, color: Color3, header: boolean?, mine: boolean?)
+	local row = new("Frame", {
+		Size = UDim2.new(1, 0, 0, 24),
+		BackgroundTransparency = if mine then 0.55 elseif order % 2 == 0 then 1 else 0.88,
+		BackgroundColor3 = if mine then GOLD else WHITE,
+		BorderSizePixel = 0,
+		LayoutOrder = order,
+		ZIndex = 31,
+		Parent = statsList,
+	})
+	corner(row, 6)
+	local x = 0
+	for i, text in cols do
+		label({
+			Size = UDim2.new(STAT_COLS[i], -6, 1, 0),
+			Position = UDim2.new(x, 6, 0, 0),
+			Text = text,
+			TextSize = if header then 13 else 15,
+			Font = if header then BOLD else HEAVY,
+			TextColor3 = if i == 1 then color elseif header then MUTED else WHITE,
+			TextXAlignment = if i <= 2 then Enum.TextXAlignment.Left else Enum.TextXAlignment.Center,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			ZIndex = 32,
+			Parent = row,
+		})
+		x += STAT_COLS[i]
+	end
+end
+
+-- Score effects strip
+local fxTitle = label({
+	Size = UDim2.new(1, -24, 0, 24),
+	Position = UDim2.fromOffset(14, 282),
+	Text = "SCORE EFFECTS · CLICK ONE TO EQUIP",
+	TextSize = 18,
+	Font = DISPLAY,
+	TextColor3 = GOLD,
+	TextXAlignment = Enum.TextXAlignment.Left,
+	ZIndex = 31,
+	Parent = statsPanel,
+})
+textStroke(fxTitle, 1.5)
+local fxStrip = new("ScrollingFrame", {
+	Size = UDim2.new(1, -24, 0, 112),
+	Position = UDim2.fromOffset(12, 308),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	ScrollBarThickness = 6,
+	ScrollingDirection = Enum.ScrollingDirection.X,
+	AutomaticCanvasSize = Enum.AutomaticSize.X,
+	CanvasSize = UDim2.new(),
+	ZIndex = 31,
+	Parent = statsPanel,
+})
+new("UIListLayout", {
+	FillDirection = Enum.FillDirection.Horizontal,
+	Padding = UDim.new(0, 8),
+	SortOrder = Enum.SortOrder.LayoutOrder,
+	Parent = fxStrip,
+})
+new("UIPadding", { PaddingTop = UDim.new(0, 4), PaddingLeft = UDim.new(0, 4), Parent = fxStrip })
+
+local function ownedFx(): { [string]: number }
+	local raw = player:GetAttribute("HoopsFxOwned")
+	if typeof(raw) ~= "string" then
+		return {}
+	end
+	local ok, data = pcall(HttpService.JSONDecode, HttpService, raw)
+	return if ok and typeof(data) == "table" then data else {}
+end
+
+local function refreshFxStrip()
+	for _, child in fxStrip:GetChildren() do
+		if child:IsA("GuiButton") then
+			child:Destroy()
+		end
+	end
+	local owned = ownedFx()
+	local equipped = player:GetAttribute("HoopsFx")
+	for i, fx in ScoreFx.LIST do
+		local rarity = ScoreFx.RARITIES[fx.rarity]
+		local count = owned[fx.id]
+		local tile = gameButton({
+			Name = fx.id,
+			Text = "",
+			Size = UDim2.fromOffset(104, 96),
+			LayoutOrder = i,
+			ZIndex = 32,
+			Parent = fxStrip,
+		}, if count then rarity.color else Color3.fromRGB(60, 58, 72))
+		local stroke = tile:FindFirstChildOfClass("UIStroke") :: UIStroke
+		if equipped == fx.id then
+			stroke.Color = WHITE
+			stroke.Thickness = 4
+		end
+		label({
+			Size = UDim2.new(1, -8, 0, 16),
+			Position = UDim2.fromOffset(4, 6),
+			Text = string.upper(fx.rarity),
+			TextSize = 12,
+			Font = BOLD,
+			TextColor3 = if count then INK else MUTED,
+			ZIndex = 33,
+			Parent = tile,
+		})
+		local name = label({
+			Size = UDim2.new(1, -8, 0, 40),
+			Position = UDim2.fromOffset(4, 24),
+			Text = string.upper(fx.name),
+			TextScaled = true,
+			Font = DISPLAY,
+			TextColor3 = if count then WHITE else MUTED,
+			ZIndex = 33,
+			Parent = tile,
+		})
+		textStroke(name, 1.5)
+		label({
+			Size = UDim2.new(1, -8, 0, 18),
+			Position = UDim2.new(0, 4, 1, -24),
+			Text = if equipped == fx.id then "EQUIPPED" elseif count then "x" .. count else "LOCKED",
+			TextSize = 13,
+			Font = BOLD,
+			TextColor3 = if count then INK else MUTED,
+			ZIndex = 33,
+			Parent = tile,
+		})
+		tile.Activated:Connect(function()
+			if count then
+				Remotes.Action:FireServer("FxEquip", if equipped == fx.id then "" else fx.id)
+			end
+		end)
+	end
+end
+player:GetAttributeChangedSignal("HoopsFxOwned"):Connect(refreshFxStrip)
+player:GetAttributeChangedSignal("HoopsFx"):Connect(refreshFxStrip)
+
+local function athleteRows(): { any }
+	local rows = {}
+	local court = myCourtId()
+	for _, p in Players:GetPlayers() do
+		local team = p:GetAttribute("HoopsTeam")
+		if team and p:GetAttribute("HoopsCourt") == court then
+			local card = ""
+			local raw = p:GetAttribute("HoopsPersona")
+			if typeof(raw) == "string" then
+				local ok, data = pcall(HttpService.JSONDecode, HttpService, raw)
+				if ok and typeof(data) == "table" then
+					card = (if data.hof or data.nonCollege then "★ " else "") .. tostring(data.name or "")
+				end
+			end
+			table.insert(rows, { name = p.DisplayName, card = card, team = team, owner = p, mine = p == player })
+		end
+	end
+	local bots = workspace:FindFirstChild("IllegalHoopsBots")
+	if bots then
+		for _, m in bots:GetChildren() do
+			if m:GetAttribute("Court") == court and m:GetAttribute("Team") then
+				local name = m:GetAttribute("DisplayName") or m.Name
+				table.insert(rows, {
+					name = name,
+					card = (if m:GetAttribute("HOF") or m:GetAttribute("NonCollege") then "★ " else "")
+						.. "BOT · "
+						.. tostring(m:GetAttribute("Position") or "")
+						.. " "
+						.. tostring(m:GetAttribute("Overall") or ""),
+					team = m:GetAttribute("Team"),
+					owner = m,
+					mine = false,
+				})
+			end
+		end
+	end
+	table.sort(rows, function(a, b)
+		if a.team ~= b.team then
+			return a.team == "Red"
+		end
+		return (a.owner:GetAttribute("HoopsPoints") or 0) > (b.owner:GetAttribute("HoopsPoints") or 0)
+	end)
+	return rows
+end
+
+local function refreshStats()
+	for _, child in statsList:GetChildren() do
+		if child:IsA("Frame") then
+			child:Destroy()
+		end
+	end
+	local state = courtState()
+	statsTitle.Text = string.format(
+		"%s  ·  RED %d - %d BLUE",
+		myCourt().label,
+		state:GetAttribute("RedScore") or 0,
+		state:GetAttribute("BlueScore") or 0
+	)
+	statsRow(0, { "BALLER", "PLAYING AS", "PTS", "AST", "STL", "BLK", "HITS" }, MUTED, true)
+	for i, row in athleteRows() do
+		if i > 9 then
+			break
+		end
+		local o = row.owner
+		statsRow(i, {
+			row.name .. (if row.mine then " (YOU)" else ""),
+			row.card,
+			tostring(o:GetAttribute("HoopsPoints") or 0),
+			tostring(o:GetAttribute("HoopsAssists") or 0),
+			tostring(o:GetAttribute("HoopsSteals") or 0),
+			tostring(o:GetAttribute("HoopsBlocks") or 0),
+			tostring(o:GetAttribute("HoopsShoves") or 0),
+		}, Config.TEAMS[row.team] and Config.TEAMS[row.team].color or WHITE, false, row.mine)
+	end
+end
+
+local function showStats(on: boolean)
+	statsPanel.Visible = on
+	if on then
+		local view = camera.ViewportSize
+		statsScale.Scale = math.clamp(math.min(view.X / 660, view.Y / 480), 0.55, 1)
+		refreshStats()
+		refreshFxStrip()
+		sfx("click", 0.9)
+		task.spawn(function()
+			while statsPanel.Visible do
+				task.wait(0.5)
+				if statsPanel.Visible then
+					refreshStats()
+				end
+			end
+		end)
+	end
+end
+
+onStats = function(_, inputState: Enum.UserInputState)
+	if inputState == Enum.UserInputState.Begin then
+		showStats(not statsPanel.Visible)
+		return Enum.ContextActionResult.Sink
+	end
+	return Enum.ContextActionResult.Pass
+end
+
+end
+
 local ACTIONS = {
 	"HoopsShoot",
 	"HoopsPass",
@@ -2096,6 +2759,8 @@ local ACTIONS = {
 	"HoopsSpin",
 	"HoopsAbility",
 	"HoopsItem",
+	"HoopsStealPad",
+	"HoopsStats",
 }
 
 -- Controls only exist while on the court, so the lobby keeps its clicks and keys.
@@ -2117,6 +2782,9 @@ local function bindControls()
 	ContextActionService:BindAction("HoopsSpin", onMove, false, Enum.KeyCode.C, Enum.KeyCode.DPadRight)
 	ContextActionService:BindAction("HoopsAbility", onAbility, false, Enum.KeyCode.G, Enum.KeyCode.ButtonB)
 	ContextActionService:BindAction("HoopsItem", onItem, false, Enum.KeyCode.T, Enum.KeyCode.One, Enum.KeyCode.ButtonR1)
+	ContextActionService:BindAction("HoopsStealPad", onShoot, false, Enum.KeyCode.DPadUp)
+	ContextActionService:BindAction("HoopsStats", onStats, false, Enum.KeyCode.Tab, Enum.KeyCode.ButtonSelect)
+	pcall(StarterGui.SetCoreGuiEnabled, StarterGui, Enum.CoreGuiType.PlayerList, false)
 end
 
 local function unbindControls()
@@ -2126,6 +2794,8 @@ local function unbindControls()
 	charging = false
 	sprintHeld = false
 	meter.Visible = false
+	setGuard(false)
+	pcall(StarterGui.SetCoreGuiEnabled, StarterGui, Enum.CoreGuiType.PlayerList, true)
 end
 
 --------------------------------------------------------------------------------
@@ -2148,10 +2818,11 @@ RunService.RenderStepped:Connect(function(dt)
 		return
 	end
 	-- Scoreboard
-	redScore.Text = tostring(gameState:GetAttribute("RedScore") or 0)
-	blueScore.Text = tostring(gameState:GetAttribute("BlueScore") or 0)
-	local phase = gameState:GetAttribute("Phase") or ""
-	local timeLeft = gameState:GetAttribute("TimeLeft") or 0
+	local state = courtState()
+	redScore.Text = tostring(state:GetAttribute("RedScore") or 0)
+	blueScore.Text = tostring(state:GetAttribute("BlueScore") or 0)
+	local phase = state:GetAttribute("Phase") or ""
+	local timeLeft = state:GetAttribute("TimeLeft") or 0
 	if phase == "Waiting" then
 		clock.Text = "--"
 		phaseLabel.Text = "WAITING"
@@ -2160,7 +2831,7 @@ RunService.RenderStepped:Connect(function(dt)
 		phaseLabel.Text = "SHOOTAROUND"
 	elseif phase == "Playing" then
 		clock.Text = fmtTime(timeLeft)
-		phaseLabel.Text = "FIRST TO " .. Config.WIN_SCORE
+		phaseLabel.Text = "FIRST TO " .. (state:GetAttribute("WinScore") or Config.WIN_SCORE)
 	elseif phase == "Overtime" then
 		clock.Text = fmtTime(timeLeft)
 		phaseLabel.Text = "SUDDEN DEATH"
@@ -2171,6 +2842,11 @@ RunService.RenderStepped:Connect(function(dt)
 
 	local team = myTeam()
 	teamTag.Text = if team then "TEAM " .. string.upper(team) else ""
+	local king = state:GetAttribute("King")
+	local streakText = if king and (state:GetAttribute("KingStreak") or 0) > 0
+		then string.format("  ·  👑 %s x%d", string.upper(king), state:GetAttribute("KingStreak"))
+		else ""
+	courtTag.Text = myCourt().label .. streakText
 	teamTag.TextColor3 = if team then Config.TEAMS[team].color else WHITE
 
 	local b = ball()
@@ -2206,7 +2882,17 @@ RunService.RenderStepped:Connect(function(dt)
 
 	-- Hint
 	local dist = distToMyHoop()
-	if hasBall() and dist and not charging then
+	local myChar = character()
+	local clearTeam = b and b:GetAttribute("NeedsClear")
+	if myChar and myChar:GetAttribute("Inbounding") then
+		hint.Text = "INBOUND IT · AIM + PASS (Q)"
+	elseif hasBall() and clearTeam == team then
+		hint.Text = "TAKE IT BACK PAST THE ARC"
+	elseif not hasBall() and clearTeam and clearTeam ~= team and team then
+		hint.Text = "THEY HAVE TO CLEAR IT"
+	elseif guarding then
+		hint.Text = "GUARD STANCE"
+	elseif hasBall() and dist and not charging then
 		if dist <= dunkRange() then
 			hint.Text = "TAP SHOOT TO DUNK"
 		elseif dist <= Config.LAYUP_RANGE then
@@ -2222,6 +2908,10 @@ RunService.RenderStepped:Connect(function(dt)
 		hint.Text = ""
 	end
 
+	if guarding and hasBall() then
+		setGuard(false)
+	end
+
 	-- Moves strip: dim what you can't do right now, show cooldowns.
 	local holding = hasBall()
 	for _, c in chips do
@@ -2233,18 +2923,18 @@ RunService.RenderStepped:Connect(function(dt)
 
 	-- Ability bar
 	local p = persona()
-	local ab = Abilities.forPersona(p and p.position, p and p.hof)
+	local ab = myAbility(p)
 	local pct = player:GetAttribute("HoopsAbility") or 0
 	local char = character()
 	local activeUntil = char and char:GetAttribute("AbilityUntil") or 0
 	local remaining = activeUntil - now()
-	local title = if p and p.hof then Abilities.legendName(p.name) else string.upper(ab.name)
+	local title = if ab.id == "Legend" then Abilities.legendName(p and p.name) else string.upper(ab.name)
 	if remaining > 0 then
 		abilityName.Text =
 			string.format("%s · %.0fs", (char and char:GetAttribute("AbilityName")) or title, math.ceil(remaining))
 		abilityPct.Text = "ACTIVE"
 		abilityFill.Size = UDim2.fromScale(
-			math.clamp(remaining / (if p and p.hof then Config.LEGEND_TIME else Config.ABILITY_TIME), 0, 1),
+			math.clamp(remaining / (if active("LegendUntil") then Config.LEGEND_TIME else Config.ABILITY_TIME), 0, 1),
 			1
 		)
 	else
@@ -2290,11 +2980,32 @@ RunService.RenderStepped:Connect(function(dt)
 		if holding then
 			speed -= Config.CARRY_PENALTY
 		end
-		if active("FrozenUntil") then
+		if guarding then
+			speed *= Config.GUARD_SPEED
+		end
+		if active("ReachUntil") then
+			speed *= 0.55 -- reached in and missed
+		end
+		local me = character()
+		if active("FrozenUntil") or (me and me:GetAttribute("Inbounding")) then
 			speed = 0
 			hum.Jump = false
 		end
 		hum.WalkSpeed = speed
+
+		-- Guard stance: square up to the ball handler.
+		local root = me and me:FindFirstChild("HumanoidRootPart") :: BasePart?
+		local weld = b and b:FindFirstChild("Dribble") :: Weld?
+		local carrier = weld and weld.Part0
+		if guarding and root and carrier and not hasBall() and not stunned() then
+			hum.AutoRotate = false
+			local look = (carrier.Position - root.Position) * FLAT
+			if look.Magnitude > 0.5 then
+				root.CFrame = CFrame.lookAt(root.Position, root.Position + look.Unit)
+			end
+		else
+			hum.AutoRotate = true
+		end
 	end
 	staminaFill.Size = UDim2.fromScale(stamina / 100, 1)
 
@@ -2363,18 +3074,147 @@ new("UIStroke", {
 	Parent = entry,
 })
 
+-- Court picker: every court in the park with its live status. The main court
+-- is drop-in; the others queue you on their pads (you can also just walk there).
+local picker: Frame
+local refreshPicker: () -> ()
+do
+picker = panel({
+	Name = "CourtPicker",
+	Size = UDim2.fromOffset(420, 360),
+	Position = UDim2.new(0.5, -210, 0.5, -180),
+	BackgroundColor3 = PANEL,
+	Visible = false,
+	ZIndex = 5,
+	Parent = lobbyGui,
+})
+local pickerScale = new("UIScale", { Parent = picker })
+local pickerTitle = label({
+	Size = UDim2.new(1, -60, 0, 40),
+	Position = UDim2.fromOffset(14, 8),
+	Text = "ILLEGAL HOOPS PARK",
+	TextSize = 30,
+	Font = DISPLAY,
+	TextColor3 = Color3.fromRGB(255, 96, 170),
+	TextXAlignment = Enum.TextXAlignment.Left,
+	ZIndex = 6,
+	Parent = picker,
+})
+textStroke(pickerTitle, 2)
+local pickerClose = gameButton({
+	Text = "X",
+	Size = UDim2.fromOffset(36, 36),
+	Position = UDim2.new(1, -46, 0, 10),
+	TextSize = 20,
+	ZIndex = 6,
+	Parent = picker,
+}, Color3.fromRGB(220, 60, 70))
+label({
+	Size = UDim2.new(1, -28, 0, 18),
+	Position = UDim2.fromOffset(14, 46),
+	Text = "The park is right in front of spawn. Walk onto a pad, or pick a court:",
+	TextSize = 13,
+	Font = BOLD,
+	TextColor3 = MUTED,
+	TextXAlignment = Enum.TextXAlignment.Left,
+	ZIndex = 6,
+	Parent = picker,
+})
+local pickerList = new("Frame", {
+	Size = UDim2.new(1, -24, 1, -80),
+	Position = UDim2.fromOffset(12, 70),
+	BackgroundTransparency = 1,
+	ZIndex = 6,
+	Parent = picker,
+})
+new("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder, Parent = pickerList })
+
+local pickerStatus: { [string]: TextLabel } = {}
+for i, c in Courts.LIST do
+	local row = new("Frame", {
+		Size = UDim2.new(1, 0, 0, 48),
+		BackgroundColor3 = INK,
+		BackgroundTransparency = 0.3,
+		BorderSizePixel = 0,
+		LayoutOrder = i,
+		ZIndex = 6,
+		Parent = pickerList,
+	})
+	corner(row, 10)
+	local name = label({
+		Size = UDim2.new(0.6, -10, 0, 24),
+		Position = UDim2.fromOffset(10, 3),
+		Text = c.label,
+		TextSize = 20,
+		Font = DISPLAY,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		ZIndex = 7,
+		Parent = row,
+	})
+	textStroke(name, 1.5)
+	pickerStatus[c.id] = label({
+		Size = UDim2.new(0.68, -10, 0, 16),
+		Position = UDim2.fromOffset(10, 27),
+		Text = "",
+		TextSize = 12,
+		Font = BOLD,
+		TextColor3 = MUTED,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		ZIndex = 7,
+		Parent = row,
+	})
+	local go = gameButton({
+		Text = if c.queue then "QUEUE" else "PLAY",
+		Size = UDim2.fromOffset(100, 38),
+		Position = UDim2.new(1, -106, 0, 5),
+		TextSize = 20,
+		ZIndex = 7,
+		Parent = row,
+	}, if c.queue then Color3.fromRGB(60, 150, 255) else Color3.fromRGB(255, 140, 40))
+	go.Activated:Connect(function()
+		picker.Visible = false
+		if c.queue then
+			Remotes.Action:FireServer("Queue", c.id)
+		else
+			Remotes.Action:FireServer("Join")
+		end
+	end)
+end
+
+refreshPicker = function()
+	for id, lbl in pickerStatus do
+		local st = stateRoot:FindFirstChild(id)
+		if st then
+			lbl.Text =
+				string.format("%s  ·  %d ON COURT", st:GetAttribute("Status") or "", st:GetAttribute("Players") or 0)
+		end
+	end
+end
+
+pickerClose.Activated:Connect(function()
+	picker.Visible = false
+end)
+
+end
+
 local joinPending = false
 entry.Activated:Connect(function()
 	if joinPending or onCourt() then
 		return
 	end
-	joinPending = true
-	entry.Text = "JOINING…"
-	Remotes.Action:FireServer("Join")
-	task.delay(3, function()
-		joinPending = false
-		entry.Text = "ILLEGAL HOOPS"
-	end)
+	local view = camera.ViewportSize
+	pickerScale.Scale = math.clamp(math.min(view.X / 480, view.Y / 420), 0.55, 1)
+	picker.Visible = not picker.Visible
+	if picker.Visible then
+		refreshPicker()
+		task.spawn(function()
+			while picker.Visible do
+				task.wait(0.5)
+				refreshPicker()
+			end
+		end)
+	end
 end)
 leaveButton.Activated:Connect(function()
 	Remotes.Action:FireServer("Leave")
@@ -2410,6 +3250,7 @@ local hiddenMain: ScreenGui? = nil
 local mainWasEnabled = true
 
 local function enterCourt()
+	picker.Visible = false
 	savedLighting = {}
 	for key, value in NIGHT do
 		(savedLighting :: any)[key] = (Lighting :: any)[key];
@@ -2433,8 +3274,8 @@ local function enterCourt()
 		if onCourt() then
 			pushFeed(
 				if touchMode()
-					then "Ball: SHOOT · PASS · HESI · STEP · SPIN  ·  No ball: TACKLE · SHOVE"
-					else "Z hesi · X step-back · C spin · G ability · T item",
+					then "Ball: SHOOT · PASS · MOVES  ·  No ball: STEAL · BLOCK · GUARD"
+					else "No ball: LMB steal · E block (time it!) · hold Q guard · TAB stats",
 				ORANGE
 			)
 		end
@@ -2443,9 +3284,10 @@ end
 
 local function leaveCourt()
 	unbindControls()
+	statsPanel.Visible = false
 	gui.Enabled = false
 	wheelGui.Enabled = false
-	wheelToken += 1
+	bumpWheel()
 	results.Visible = false
 	if savedLighting then
 		for key, value in savedLighting do

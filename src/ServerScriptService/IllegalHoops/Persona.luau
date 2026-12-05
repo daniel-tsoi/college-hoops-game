@@ -7,6 +7,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Database = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("PlayerDatabase"))
 
 local Persona = {}
+Persona.STAT_CAP = 92
 
 export type Stats = { shooting: number, dribbling: number, defense: number, speed: number, stamina: number }
 export type Persona = {
@@ -15,6 +16,7 @@ export type Persona = {
 	position: string,
 	overall: number,
 	hof: boolean,
+	nonCollege: boolean?,
 	school: string?,
 	stats: Stats,
 }
@@ -44,8 +46,10 @@ function Persona.fromCard(card: any): Persona
 		}
 	end
 	local mult = base.statMultiplier or 1
+	-- Street balance: nobody's stat goes past STAT_CAP, so a Hall of Famer from
+	-- the wheel is the best on the court but still stoppable.
 	local function stat(v: number): number
-		return math.clamp(math.round(v * mult), 1, 99)
+		return math.clamp(math.round(v * mult), 1, Persona.STAT_CAP)
 	end
 	local a = base.attributes
 	return {
@@ -54,6 +58,7 @@ function Persona.fromCard(card: any): Persona
 		position = base.position or "SF",
 		overall = base.overall or 70,
 		hof = base.rarity == "HOF",
+		nonCollege = base.sourceType == "NON_COLLEGE",
 		school = base.school,
 		stats = {
 			shooting = stat(a.shooting),
@@ -79,6 +84,7 @@ function Persona.set(owner: any, persona: Persona)
 	elseif typeof(owner) == "Instance" and owner:IsA("Model") then
 		owner:SetAttribute("Position", persona.position)
 		owner:SetAttribute("HOF", persona.hof or nil)
+		owner:SetAttribute("NonCollege", persona.nonCollege or nil)
 	end
 end
 
