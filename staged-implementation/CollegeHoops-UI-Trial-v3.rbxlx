@@ -4393,24 +4393,110 @@ local function keycap(parent: Instance, key: string, pos: UDim2?, size: number?)
 	return base
 end
 
-local sounds: { [string]: Sound } = {}
-local function sfx(name: string, id: string, volume: number?, pitch: number?)
-	local s = sounds[name]
-	if not s then
-		s = new("Sound", { SoundId = id, Volume = volume or 0.5, Parent = SoundService })
-		sounds[name] = s
+-- Sound effects: public ProSoundEffects / Roblox audio, routed through the
+-- HoopsSFX sound group so the Settings SFX bars control them like the rest of
+-- the game. Clips with maxTime fade out early (the source files run long).
+local SettingsState = nil
+do
+	local module = script.Parent:FindFirstChild("SettingsState")
+	if module then
+		local ok, result = pcall(require, module)
+		if ok then
+			SettingsState = result
+		end
 	end
-	s.PlaybackSpeed = pitch or 1
-	SoundService:PlayLocalSound(s)
 end
+local sfxGroup: SoundGroup? = if SettingsState then SettingsState.soundGroup() else nil
+
+type SfxDef = { id: string, volume: number, maxTime: number? }
+local SFX: { [string]: SfxDef } = {
+	click = { id = "rbxassetid://15675032796", volume = 0.45 },
+	bright = { id = "rbxassetid://15675059323", volume = 0.5 },
+	whoosh = { id = "rbxassetid://15674975792", volume = 0.5 },
+	swish = { id = "rbxassetid://9113342695", volume = 0.75, maxTime = 1.6 },
+	hit = { id = "rbxassetid://9117969687", volume = 0.6 },
+	impact = { id = "rbxassetid://9113524242", volume = 0.7, maxTime = 1.2 },
+	slam = { id = "rbxassetid://9114036511", volume = 0.9 },
+	zap = { id = "rbxassetid://9118804936", volume = 0.5, maxTime = 1.4 },
+	thunder = { id = "rbxassetid://9120016021", volume = 0.7, maxTime = 2.5 },
+	ice = { id = "rbxassetid://9114858583", volume = 0.6, maxTime = 1.5 },
+	rocket = { id = "rbxassetid://12222065", volume = 0.5, maxTime = 1.8 },
+	pop = { id = "rbxassetid://9112872058", volume = 0.6 },
+	fire = { id = "rbxassetid://9114442370", volume = 0.6 },
+	coin = { id = "rbxassetid://127645268874265", volume = 0.6 },
+	buzzer = { id = "rbxassetid://9119561249", volume = 0.55, maxTime = 2.2 },
+}
+local sfxBase: { [string]: Sound } = {}
+for name, def in SFX do
+	sfxBase[name] = new("Sound", {
+		Name = "HoopsSfx_" .. name,
+		SoundId = def.id,
+		Volume = def.volume,
+		SoundGroup = sfxGroup,
+		Parent = SoundService,
+	})
+end
+
+-- Plays a sound effect. With a world position it is 3D: loud close by, quiet
+-- across the court.
+local function sfx(name: string, pitch: number?, at: Vector3?, volume: number?)
+	local base = sfxBase[name]
+	if not base then
+		return
+	end
+	local def = SFX[name]
+	local life = (def.maxTime or 4) + 0.5
+	local s = base:Clone()
+	s.PlaybackSpeed = pitch or 1
+	s.Volume = base.Volume * (volume or 1)
+	if at then
+		local holder = Instance.new("Attachment")
+		holder.Position = at -- Terrain sits at the origin, so this is world space
+		holder.Parent = workspace.Terrain
+		s.RollOffMinDistance = 14
+		s.RollOffMaxDistance = 150
+		s.Parent = holder
+		Debris:AddItem(holder, life)
+	else
+		s.Parent = SoundService
+		Debris:AddItem(s, life)
+	end
+	s:Play()
+	if def.maxTime then
+		task.delay(def.maxTime - 0.3, function()
+			if s.Parent then
+				TweenService:Create(s, TweenInfo.new(0.3), { Volume = 0 }):Play()
+			end
+		end)
+	end
+end
+
+-- Studio only: warn about any sound that fails to load so it can be swapped.
+if RunService:IsStudio() then
+	task.spawn(function()
+		local list = {}
+		for _, sound in sfxBase do
+			table.insert(list, sound)
+		end
+		local failed = 0
+		game:GetService("ContentProvider"):PreloadAsync(list, function(id, status)
+			if status ~= Enum.AssetFetchStatus.Success then
+				failed += 1
+				warn("[IllegalHoops] sound failed to load:", id, status)
+			end
+		end)
+		print(string.format("[IllegalHoops] sounds checked: %d ok, %d failed", #list - failed, failed))
+	end)
+end
+
 local function tickSound()
-	sfx("tick", "rbxasset://sounds/clickfast.wav", 0.35, 1.2)
+	sfx("click", 1.2, nil, 0.7)
 end
 local function pingSound(pitch: number?)
-	sfx("ping", "rbxasset://sounds/electronicpingshort.wav", 0.5, pitch)
+	sfx("bright", pitch)
 end
 local function swoosh()
-	sfx("swoosh", "rbxasset://sounds/swoosh.wav", 0.4)
+	sfx("whoosh")
 end
 
 --------------------------------------------------------------------------------
@@ -5297,6 +5383,8 @@ local function spinWheel(slots: { any }, winner: number, spinTime: number, info:
 		showResult(slot)
 		pingSound(if slot.hof then 1.5 else 1)
 		if slot.hof then
+			sfx("fire", 0.9)
+			sfx("coin", 1.1)
 			for _ = 1, 3 do
 				TweenService:Create(wheel, TweenInfo.new(0.1), { Size = UDim2.fromScale(1.04, 1.04) }):Play()
 				task.wait(0.12)
@@ -5452,7 +5540,12 @@ Remotes.Results.OnClientEvent:Connect(function(summary: any)
 	end
 	resultsCash.Text = if summary.cash then "+" .. fmtCash(summary.cash) .. " TO YOUR COLLEGE HOOPS WALLET" else ""
 	results.Visible = true
-	pingSound(1.2)
+	sfx("buzzer")
+	if summary.cash then
+		task.delay(1.1, function()
+			sfx("coin")
+		end)
+	end
 	task.delay(Config.END_TIME - 0.5, function()
 		if token == resultsToken then
 			results.Visible = false
@@ -5597,9 +5690,46 @@ local SHOT_POP = {
 	fadeaway = "FADEAWAY",
 }
 
+-- Sound for each server effect: { clip, pitch }. Played at the effect's spot.
+local EFFECT_SFX: { [string]: { any } } = {
+	score = { "swish", 1 },
+	slam = { "slam", 1 },
+	shove = { "hit", 1.1 },
+	tackle = { "whoosh", 0.8 },
+	tackleHit = { "impact", 1 },
+	fumble = { "hit", 1.4 },
+	blocked = { "impact", 1.3 },
+	ankles = { "whoosh", 0.7 },
+	boxOpen = { "pop", 1 },
+	freeze = { "ice", 1 },
+	freezeMiss = { "ice", 1.4 },
+	magnet = { "zap", 0.6 },
+	thunder = { "thunder", 1 },
+	giant = { "slam", 0.6 },
+	slip = { "whoosh", 1.6 },
+}
+local ITEM_SFX: { [string]: { any } } = {
+	Rocket = { "rocket", 1 },
+	Bubble = { "pop", 0.8 },
+	Banana = { "pop", 0.6 },
+}
+
 Remotes.Effect.OnClientEvent:Connect(function(kind: string, pos: Vector3, extra: any)
 	if not onCourt() then
 		return
+	end
+	local at = if typeof(pos) == "Vector3" then pos else nil
+	local clip = EFFECT_SFX[kind]
+	if kind == "ability" then
+		clip = if extra == "Legend" or extra == "Quake" then { "thunder", 1 } else { "zap", 1 }
+	elseif kind == "useItem" then
+		clip = ITEM_SFX[extra]
+	elseif kind == "release" and extra == "PERFECT RELEASE" then
+		clip = { "bright", 1.5 }
+		at = nil
+	end
+	if clip then
+		sfx(clip[1], clip[2], at)
 	end
 	if kind == "score" then
 		local color = Config.TEAMS[extra] and Config.TEAMS[extra].color or WHITE
@@ -5868,6 +5998,261 @@ local function onSprint(_, inputState: Enum.UserInputState)
 	return Enum.ContextActionResult.Pass
 end
 
+--------------------------------------------------------------------------------
+-- Touch pad (phones / tablets): big thumb buttons around the jump button that
+-- change with possession. Replaces the default grey ContextActionService ones.
+--------------------------------------------------------------------------------
+
+local UserInputService = game:GetService("UserInputService")
+
+local function touchMode(): boolean
+	return (UserInputService.TouchEnabled and not UserInputService.MouseEnabled)
+		or workspace:GetAttribute("IllegalHoopsForceTouch") == true
+end
+
+local pad = new("Frame", {
+	Name = "TouchPad",
+	Size = UDim2.fromScale(1, 1),
+	BackgroundTransparency = 1,
+	Visible = false,
+	Parent = gui,
+})
+local padScale = new("UIScale", { Parent = pad })
+
+type PadButton = {
+	button: TextButton,
+	stroke: UIStroke,
+	text: TextLabel,
+	sub: TextLabel,
+	size: number,
+	color: Color3,
+	show: (() -> boolean)?,
+}
+local padButtons: { [string]: PadButton } = {}
+local FAKE_INPUT = { KeyCode = Enum.KeyCode.Unknown }
+
+-- Positions are offsets (in points) from the centre of Roblox's jump button.
+local function padButton(
+	name: string,
+	text: string,
+	size: number,
+	offset: Vector2,
+	color: Color3,
+	handler: (string, Enum.UserInputState, any) -> any,
+	show: (() -> boolean)?
+): PadButton
+	local button = new("TextButton", {
+		Name = name,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Size = UDim2.fromOffset(size, size),
+		Position = UDim2.fromOffset(offset.X, offset.Y),
+		BackgroundColor3 = INK,
+		BackgroundTransparency = 0.2,
+		BorderSizePixel = 0,
+		AutoButtonColor = false,
+		Selectable = false,
+		Text = "",
+	})
+	-- Opt out of ButtonDepth's square bevel strips before the button is
+	-- parented (that script styles buttons as they are added).
+	button:SetAttribute("NoButtonDepth", true)
+	button.Parent = pad
+	new("UICorner", { CornerRadius = UDim.new(0.5, 0), Parent = button })
+	local stroke = outline(button, 3, color)
+	local t = label({
+		Size = UDim2.new(1, -6, 0.5, 0),
+		Text = text,
+		TextScaled = true,
+		Font = DISPLAY,
+		Position = UDim2.new(0, 3, 0.24, 0),
+		Parent = button,
+	})
+	new("UITextSizeConstraint", { MaxTextSize = math.floor(size * 0.3), Parent = t })
+	textStroke(t, 1.5)
+	local sub = label({
+		Size = UDim2.new(1, -8, 0, 12),
+		Position = UDim2.new(0, 4, 0.7, 0),
+		Text = "",
+		TextScaled = true,
+		Font = BOLD,
+		TextColor3 = MUTED,
+		Parent = button,
+	})
+	local entry = { button = button, stroke = stroke, text = t, sub = sub, size = size, color = color, show = show }
+	padButtons[name] = entry
+
+	-- Track the exact touch that pressed us, so sliding a thumb off the button
+	-- still releases it (needed for the hold-to-charge shot).
+	local held: InputObject? = nil
+	local function press(state: Enum.UserInputState)
+		local grow = if state == Enum.UserInputState.Begin then 0.9 else 1
+		button.Size = UDim2.fromOffset(size * grow, size * grow)
+		button.BackgroundTransparency = if state == Enum.UserInputState.Begin then 0 else 0.2
+		handler(name, state, FAKE_INPUT)
+	end
+	button.InputBegan:Connect(function(input)
+		local kind = input.UserInputType
+		if held or (kind ~= Enum.UserInputType.Touch and kind ~= Enum.UserInputType.MouseButton1) then
+			return
+		end
+		held = input
+		press(Enum.UserInputState.Begin)
+	end)
+	UserInputService.InputEnded:Connect(function(input)
+		local h = held
+		if
+			h
+			and (
+				input == h
+				or (
+					h.UserInputType == Enum.UserInputType.MouseButton1
+					and input.UserInputType == Enum.UserInputType.MouseButton1
+				)
+			)
+		then
+			held = nil
+			press(Enum.UserInputState.End)
+		end
+	end)
+	return entry
+end
+
+local function withBall(): boolean
+	return hasBall()
+end
+local function withoutBall(): boolean
+	return not hasBall()
+end
+
+-- Touch sprint is a toggle: holding RUN while steering with the other thumb
+-- would leave no thumb for anything else.
+local function onTouchRun(_, inputState: Enum.UserInputState)
+	if inputState == Enum.UserInputState.Begin then
+		sprintHeld = not sprintHeld
+		tickSound()
+	end
+end
+
+local RED = Color3.fromRGB(255, 80, 80)
+local SKY = Color3.fromRGB(120, 200, 255)
+local MINT = Color3.fromRGB(90, 230, 150)
+
+padButton("HoopsShoot", "SHOOT", 88, Vector2.new(-100, 8), ORANGE, onShoot, withBall)
+padButton("HoopsTackle", "TACKLE", 88, Vector2.new(-100, 8), RED, onTackle, withoutBall)
+padButton("HoopsPass", "PASS", 62, Vector2.new(-180, 18), SKY, onPass, withBall)
+padButton("HoopsShove", "SHOVE", 62, Vector2.new(-180, 18), RED, onShove)
+padButton("HoopsHesi", "HESI", 52, Vector2.new(-196, -52), WHITE, onMove, withBall)
+padButton("HoopsStepBack", "STEP", 52, Vector2.new(-140, -82), WHITE, onMove, withBall)
+padButton("HoopsSpin", "SPIN", 52, Vector2.new(-80, -98), WHITE, onMove, withBall)
+padButton("HoopsSprint", "RUN", 52, Vector2.new(-258, 20), MINT, onTouchRun)
+padButton("HoopsAbility", "G", 66, Vector2.new(0, -104), GOLD, onAbility)
+padButton("HoopsItem", "?", 58, Vector2.new(0, -180), MUTED, onItem)
+-- With the ball the shove button moves out of the pass slot.
+padButtons.HoopsShove.show = withoutBall
+
+-- Anchor the pad to wherever Roblox put the jump button for this screen size.
+local function jumpCentre(): Vector2
+	local touchGui = playerGui:FindFirstChild("TouchGui")
+	local jump = touchGui and touchGui:FindFirstChild("JumpButton", true)
+	local view = gui.AbsoluteSize
+	if jump and jump:IsA("GuiObject") and jump.AbsoluteSize.X > 0 then
+		local centre = jump.AbsolutePosition + jump.AbsoluteSize / 2 - gui.AbsolutePosition
+		return centre
+	end
+	-- No jump button yet (or forced touch mode on desktop): Roblox's defaults.
+	local small = math.min(view.X, view.Y) <= 500
+	return if small then view - Vector2.new(60, 55) else view - Vector2.new(110, 150)
+end
+
+-- On phones the card moves to the top-left corner (the thumbstick lives in the
+-- bottom-left) and the scoreboard shrinks so they don't collide.
+local cardScale = new("UIScale", { Parent = card })
+local boardScale = new("UIScale", { Parent = board })
+local CARD_HOME = card.Position
+local FEED_HOME = feed.Position
+
+local function updatePad()
+	local on = touchMode()
+	local view = gui.AbsoluteSize
+	local small = math.min(view.X, view.Y) <= 500
+	pad.Visible = on
+	dock.Visible = not on
+	hint.Position = if on then UDim2.new(0.5, -160, 1, -60) else UDim2.new(0.5, -160, 1, -232)
+	card.Position = if on then UDim2.fromOffset(8, 4) else CARD_HOME
+	cardScale.Scale = if on and small then 0.6 elseif on then 0.8 else 1
+	feed.Position = if on then UDim2.fromOffset(12, if small then 100 else 130) else FEED_HOME
+	boardScale.Scale = if on and small then 0.75 else 1
+	if not on then
+		return
+	end
+	local scale = if math.min(view.X, view.Y) > 500 then 1.25 else 1
+	padScale.Scale = scale
+	local centre = jumpCentre() / scale
+	for _, b in padButtons do
+		b.button.Visible = if b.show then b.show() else true
+	end
+	for _, b in padButtons do
+		local base = b.button:GetAttribute("Offset")
+		if not base then
+			base = Vector2.new(b.button.Position.X.Offset, b.button.Position.Y.Offset)
+			b.button:SetAttribute("Offset", base)
+		end
+		b.button.Position = UDim2.fromOffset(centre.X + base.X, centre.Y + base.Y)
+	end
+
+	-- Shoot: show the dunk / layup call on the button itself.
+	local shoot = padButtons.HoopsShoot
+	local dist = distToMyHoop()
+	shoot.text.Text = if dist and dist <= dunkRange() then "DUNK" else "SHOOT"
+
+	-- Cooldowns
+	for name, cd in { HoopsShove = "Shove", HoopsTackle = "Tackle" } do
+		local left = cooldownUntil[cd] - os.clock()
+		padButtons[name].sub.Text = if left > 0 then string.format("%.0f", math.ceil(left)) else ""
+	end
+	local moveLeft = cooldownUntil.Move > os.clock()
+	for _, name in { "HoopsHesi", "HoopsStepBack", "HoopsSpin" } do
+		padButtons[name].button.BackgroundTransparency = if moveLeft then 0.6 else 0.2
+	end
+
+	-- Run toggle
+	local run = padButtons.HoopsSprint
+	run.stroke.Thickness = if sprintHeld then 5 else 3
+	run.button.BackgroundColor3 = if sprintHeld then Color3.fromRGB(30, 90, 60) else INK
+	run.sub.Text = if sprintHeld then "ON" else ""
+
+	-- Ability: percent, glow when ready
+	local abilityButton = padButtons.HoopsAbility
+	local pct = player:GetAttribute("HoopsAbility") or 0
+	local char = character()
+	local remaining = (char and char:GetAttribute("AbilityUntil") or 0) - now()
+	local p = persona()
+	local ab = Abilities.forPersona(p and p.position, p and p.hof)
+	abilityButton.stroke.Color = ab.color
+	if remaining > 0 then
+		abilityButton.text.Text = string.format("%.0f", math.ceil(remaining))
+		abilityButton.sub.Text = "ACTIVE"
+		abilityButton.stroke.Thickness = 5
+	elseif pct >= 100 then
+		abilityButton.text.Text = "GO!"
+		abilityButton.sub.Text = string.upper(ab.name)
+		abilityButton.stroke.Thickness = 4 + 2 * math.sin(os.clock() * 8)
+	else
+		abilityButton.text.Text = string.format("%d%%", pct)
+		abilityButton.sub.Text = "ABILITY"
+		abilityButton.stroke.Thickness = 2
+	end
+
+	-- Item: icon in the item's colour
+	local itemButton = padButtons.HoopsItem
+	local id = player:GetAttribute("HoopsItem")
+	local item = id and Items.BY_ID[id]
+	itemButton.text.Text = if item then ITEM_GLYPH[item.id] or "!" else "?"
+	itemButton.text.TextColor3 = if item then item.color else Color3.fromRGB(90, 90, 104)
+	itemButton.stroke.Color = if item then item.color else LINE
+	itemButton.sub.Text = if item then string.upper(item.name) else "ITEM"
+end
+
 local ACTIONS = {
 	"HoopsShoot",
 	"HoopsPass",
@@ -5886,37 +6271,20 @@ local function bindControls()
 	ContextActionService:BindAction(
 		"HoopsShoot",
 		onShoot,
-		true,
+		false,
 		Enum.UserInputType.MouseButton1,
 		Enum.KeyCode.E,
 		Enum.KeyCode.ButtonR2
 	)
-	ContextActionService:BindAction("HoopsPass", onPass, true, Enum.KeyCode.Q, Enum.KeyCode.ButtonL1)
-	ContextActionService:BindAction("HoopsShove", onShove, true, Enum.KeyCode.F, Enum.KeyCode.ButtonX)
-	ContextActionService:BindAction("HoopsTackle", onTackle, true, Enum.KeyCode.R, Enum.KeyCode.ButtonY)
-	ContextActionService:BindAction("HoopsSprint", onSprint, true, Enum.KeyCode.LeftShift, Enum.KeyCode.ButtonL3)
-	ContextActionService:BindAction("HoopsHesi", onMove, true, Enum.KeyCode.Z, Enum.KeyCode.DPadLeft)
+	ContextActionService:BindAction("HoopsPass", onPass, false, Enum.KeyCode.Q, Enum.KeyCode.ButtonL1)
+	ContextActionService:BindAction("HoopsShove", onShove, false, Enum.KeyCode.F, Enum.KeyCode.ButtonX)
+	ContextActionService:BindAction("HoopsTackle", onTackle, false, Enum.KeyCode.R, Enum.KeyCode.ButtonY)
+	ContextActionService:BindAction("HoopsSprint", onSprint, false, Enum.KeyCode.LeftShift, Enum.KeyCode.ButtonL3)
+	ContextActionService:BindAction("HoopsHesi", onMove, false, Enum.KeyCode.Z, Enum.KeyCode.DPadLeft)
 	ContextActionService:BindAction("HoopsStepBack", onMove, false, Enum.KeyCode.X, Enum.KeyCode.DPadDown)
-	ContextActionService:BindAction("HoopsSpin", onMove, true, Enum.KeyCode.C, Enum.KeyCode.DPadRight)
-	ContextActionService:BindAction("HoopsAbility", onAbility, true, Enum.KeyCode.G, Enum.KeyCode.ButtonB)
-	ContextActionService:BindAction("HoopsItem", onItem, true, Enum.KeyCode.T, Enum.KeyCode.One, Enum.KeyCode.ButtonR1)
-
-	-- Touch buttons (only shown on phones / tablets)
-	local touch = {
-		HoopsShoot = { "SHOOT", UDim2.new(1, -95, 1, -170) },
-		HoopsPass = { "PASS", UDim2.new(1, -165, 1, -130) },
-		HoopsShove = { "SHOVE", UDim2.new(1, -170, 1, -200) },
-		HoopsTackle = { "TACKLE", UDim2.new(1, -100, 1, -240) },
-		HoopsSprint = { "RUN", UDim2.new(1, -230, 1, -165) },
-		HoopsHesi = { "MOVE", UDim2.new(1, -240, 1, -235) },
-		HoopsSpin = { "SPIN", UDim2.new(1, -170, 1, -270) },
-		HoopsAbility = { "ABILITY", UDim2.new(1, -95, 1, -310) },
-		HoopsItem = { "ITEM", UDim2.new(1, -30, 1, -240) },
-	}
-	for name, info in touch do
-		ContextActionService:SetTitle(name, info[1])
-		ContextActionService:SetPosition(name, info[2])
-	end
+	ContextActionService:BindAction("HoopsSpin", onMove, false, Enum.KeyCode.C, Enum.KeyCode.DPadRight)
+	ContextActionService:BindAction("HoopsAbility", onAbility, false, Enum.KeyCode.G, Enum.KeyCode.ButtonB)
+	ContextActionService:BindAction("HoopsItem", onItem, false, Enum.KeyCode.T, Enum.KeyCode.One, Enum.KeyCode.ButtonR1)
 end
 
 local function unbindControls()
@@ -6063,6 +6431,8 @@ RunService.RenderStepped:Connect(function(dt)
 		abilityStroke.Thickness = 1
 		abilityGradient.Offset = Vector2.zero
 	end
+
+	updatePad()
 
 	-- Sprint & stamina, scaled by the rolled card's SPD / STA.
 	local hum = parts()
@@ -6229,7 +6599,12 @@ local function enterCourt()
 	bindControls()
 	task.delay(Config.WHEEL_SPIN_TIME + 3, function()
 		if onCourt() then
-			pushFeed("Z hesi · X step-back · C spin · G ability · T item", ORANGE)
+			pushFeed(
+				if touchMode()
+					then "Ball: SHOOT · PASS · HESI · STEP · SPIN  ·  No ball: TACKLE · SHOVE"
+					else "Z hesi · X step-back · C spin · G ability · T item",
+				ORANGE
+			)
 		end
 	end)
 end
@@ -6649,6 +7024,8 @@ local TweenService = game:GetService("TweenService")
 local styled = setmetatable({}, {__mode="k"})
 local function attach(button)
  if not button:IsA("GuiButton") or styled[button] then return end
+ -- Round or custom-styled buttons (e.g. the Illegal Hoops touch pad) opt out.
+ if button:GetAttribute("NoButtonDepth") then return end
  styled[button]=true
  local layer=Instance.new("Frame")
  layer.Name="ButtonDepth";layer.BackgroundTransparency=1;layer.Size=UDim2.fromScale(1,1)
@@ -51610,6 +51987,7 @@ return CourtBuilder
 --   workspace:SetAttribute("IllegalHoopsDebug", "meter")      -- fill player 1's ability meter
 --   workspace:SetAttribute("IllegalHoopsDebug", "item:Freeze") -- give player 1 an item
 --   workspace:SetAttribute("IllegalHoopsDebug", "box")        -- spawn mystery boxes now
+--   workspace:SetAttribute("IllegalHoopsDebug", "touch")      -- toggle the phone touch pad on desktop
 --   workspace:SetAttribute("IllegalHoopsDebug", "end")        -- end the current game now
 --   workspace:SetAttribute("IllegalHoopsDebug", "wheelstats") -- roll 20000 wheels and print the odds
 local Players = game:GetService("Players")
@@ -51754,6 +52132,9 @@ local function run(cmd: string)
 		if p then
 			p:SetAttribute("HoopsItem", string.sub(cmd, 6))
 		end
+	elseif cmd == "touch" then
+		-- Show the phone touch pad on desktop (toggle).
+		workspace:SetAttribute("IllegalHoopsForceTouch", not workspace:GetAttribute("IllegalHoopsForceTouch"))
 	elseif cmd == "box" then
 		DebugService.spawnBoxes()
 	elseif cmd == "end" then

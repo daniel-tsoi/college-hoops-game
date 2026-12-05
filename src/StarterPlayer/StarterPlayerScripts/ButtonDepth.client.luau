@@ -4,6 +4,8 @@ local TweenService = game:GetService("TweenService")
 local styled = setmetatable({}, {__mode="k"})
 local function attach(button)
  if not button:IsA("GuiButton") or styled[button] then return end
+ -- Round or custom-styled buttons (e.g. the Illegal Hoops touch pad) opt out.
+ if button:GetAttribute("NoButtonDepth") then return end
  styled[button]=true
  local layer=Instance.new("Frame")
  layer.Name="ButtonDepth";layer.BackgroundTransparency=1;layer.Size=UDim2.fromScale(1,1)

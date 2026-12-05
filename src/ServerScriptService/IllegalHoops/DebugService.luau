@@ -10,6 +10,7 @@
 --   workspace:SetAttribute("IllegalHoopsDebug", "meter")      -- fill player 1's ability meter
 --   workspace:SetAttribute("IllegalHoopsDebug", "item:Freeze") -- give player 1 an item
 --   workspace:SetAttribute("IllegalHoopsDebug", "box")        -- spawn mystery boxes now
+--   workspace:SetAttribute("IllegalHoopsDebug", "touch")      -- toggle the phone touch pad on desktop
 --   workspace:SetAttribute("IllegalHoopsDebug", "end")        -- end the current game now
 --   workspace:SetAttribute("IllegalHoopsDebug", "wheelstats") -- roll 20000 wheels and print the odds
 local Players = game:GetService("Players")
@@ -154,6 +155,9 @@ local function run(cmd: string)
 		if p then
 			p:SetAttribute("HoopsItem", string.sub(cmd, 6))
 		end
+	elseif cmd == "touch" then
+		-- Show the phone touch pad on desktop (toggle).
+		workspace:SetAttribute("IllegalHoopsForceTouch", not workspace:GetAttribute("IllegalHoopsForceTouch"))
 	elseif cmd == "box" then
 		DebugService.spawnBoxes()
 	elseif cmd == "end" then

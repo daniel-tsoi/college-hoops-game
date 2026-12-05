@@ -382,6 +382,17 @@ accuracy, move cooldowns and ankle breaks, shove strength, speed, and stamina dr
 F shoves, R is a flying tackle and Shift sprints. With the ball: Z hesi, X step-back,
 C spin. G fires your signature ability and T (or 1) uses your item.
 
+**Phones and tablets.** A touch pad sits around the jump button and changes with
+possession: with the ball it shows SHOOT (hold to charge; it reads DUNK in range), PASS,
+HESI, STEP and SPIN; without it, TACKLE and SHOVE. RUN toggles sprint. The ability button
+shows the meter and reads GO! when ready; the item button shows what you're holding.
+The player card moves to the top-left and the scoreboard shrinks on small screens. The
+`touch` debug command shows the pad on desktop for testing.
+
+**Sound.** Swishes, slams, hits, moves, abilities, items, the wheel and the final buzzer
+use public ProSoundEffects/Roblox audio through the `HoopsSFX` sound group, so the
+Settings SFX bars control them. In Studio the client warns about any clip that fails to load.
+
 **Shots.** The server names each shot from where you are and what you just did: dunk,
 layup, reverse layup, step-back, pull-up, fadeaway or jumper. Shots are worth 2 inside
 the arc, 3 outside it and 4 from behind half court. Three buckets in a row sets you
