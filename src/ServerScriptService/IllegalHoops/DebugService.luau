@@ -3,6 +3,7 @@
 --   workspace:SetAttribute("IllegalHoopsDebug", "give")       -- hand the ball to the first player
 --   workspace:SetAttribute("IllegalHoopsDebug", "shottest")   -- perfect shots from several ranges
 --   workspace:SetAttribute("IllegalHoopsDebug", "dunktest")   -- a bot dunk
+--   workspace:SetAttribute("IllegalHoopsDebug", "p1dunk")     -- player 1 dunks (or "p1three": a perfect three)
 --   workspace:SetAttribute("IllegalHoopsDebug", "join")       -- player 1 joins the court
 --   workspace:SetAttribute("IllegalHoopsDebug", "lineup")     -- give player 1 a sample Best Team
 --   workspace:SetAttribute("IllegalHoopsDebug", "wheelhof")   -- player 1 re-spins and lands a Hall of Famer
@@ -16,7 +17,9 @@
 --   workspace:SetAttribute("IllegalHoopsDebug", "queue:OneA") -- walk player 1 onto a queue pad of that court
 --   workspace:SetAttribute("IllegalHoopsDebug", "fxall")      -- player 1 owns every score effect (not saved)
 --   workspace:SetAttribute("IllegalHoopsDebug", "fx:Galaxy")  -- equip a score effect on player 1
+--   workspace:SetAttribute("IllegalHoopsDebug", "fxshow:Galaxy") -- replay a score effect at player 1's rim
 --   workspace:SetAttribute("IllegalHoopsDebug", "leave")      -- player 1 leaves their court
+--   workspace:SetAttribute("IllegalHoopsDebug", "defensetest") -- scripted steals + blocks vs a bot, prints the rates
 --   workspace:SetAttribute("IllegalHoopsDebug", "steal")      -- player 1 tries a steal / "block" a block
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -51,8 +54,10 @@ local function testBot(): Model?
 end
 
 local function placeAndShoot(bot: Model, dist: number, charge: number): boolean
-	local court = Courts.get(bot:GetAttribute("Court")) :: Courts.Court
-	local rim = Courts.rimFor(court, "Red")
+	local player = Players:GetPlayerFromCharacter(bot)
+	local owner: Instance = player or bot
+	local court = Courts.get(owner:GetAttribute(if player then "HoopsCourt" else "Court")) :: Courts.Court
+	local rim = Courts.rimFor(court, owner:GetAttribute(if player then "HoopsTeam" else "Team") or "Red")
 	local root = bot:FindFirstChild("HumanoidRootPart") :: BasePart
 	local hum = bot:FindFirstChildOfClass("Humanoid") :: Humanoid
 	local pos = Vector3.new(rim.X, Courts.floorY(court) + 3, rim.Z) + Courts.towardCenter(court, rim) * dist
@@ -149,6 +154,29 @@ local function run(cmd: string)
 			bad += if placeAndShoot(bot, 20, 0.2) then 1 else 0
 		end
 		print(string.format("[IllegalHoops] badly timed shots made: %d/6", bad))
+	elseif cmd == "p1dunk" or cmd == "p1three" then
+		local p = Players:GetPlayers()[1]
+		if p and p.Character then
+			local ok = placeAndShoot(p.Character, if cmd == "p1dunk" then 6 else 25, Config.SWEET_SPOT)
+			print("[IllegalHoops] " .. cmd .. ": " .. (if ok then "SCORED" else "missed"))
+		end
+	elseif string.sub(cmd, 1, 7) == "fxshow:" then
+		-- Play a score effect on player 1's rim every 3 seconds, 4 times (no points).
+		local p = Players:GetPlayers()[1]
+		local court = p and Courts.get(p:GetAttribute("HoopsCourt"))
+		if court and p.Character then
+			local Remotes = require(Shared.Remotes)
+			local rim = Courts.rimFor(court, p:GetAttribute("HoopsTeam") or "Red")
+			for _ = 1, 4 do
+				Remotes.Effect:FireAllClients(
+					"score",
+					rim,
+					{ team = p:GetAttribute("HoopsTeam"), fx = string.sub(cmd, 8), kind = "dunk", points = 2 },
+					p.Character
+				)
+				task.wait(3)
+			end
+		end
 	elseif cmd == "dunktest" then
 		local bot = testBot()
 		if bot then
@@ -199,6 +227,58 @@ local function run(cmd: string)
 		if p and p.Character then
 			print("[IllegalHoops] " .. cmd .. ": " .. tostring(BallService[cmd](p.Character)))
 		end
+	elseif cmd == "defensetest" then
+		-- Player 1 vs one frozen opposing bot: 10 steals from behind, 10 blocks timed on the release.
+		local p = Players:GetPlayers()[1]
+		local char = p and p.Character
+		local myTeam = p and p:GetAttribute("HoopsTeam")
+		local court = Courts.get(p1Court())
+		if not (char and myTeam and court) then
+			return
+		end
+		local foe = Config.otherTeam(myTeam)
+		BotService.setCount(court.id, myTeam, 0)
+		BotService.setCount(court.id, foe, 1)
+		task.wait(1)
+		local bot = BotService.list(court.id, foe)[1]
+		if not bot then
+			warn("[IllegalHoops] defensetest: no bot")
+			return
+		end
+		bot:SetAttribute("DebugFrozen", true)
+		local rim = Courts.rimFor(court, foe)
+		local toward = Courts.towardCenter(court, rim)
+		local floor = Courts.floorY(court) + 3
+		local function at(dist: number): Vector3
+			return Vector3.new(rim.X, floor, rim.Z) + toward * dist
+		end
+		local steals, blocks = 0, 0
+		for _ = 1, 10 do
+			BallService.debugGive(bot)
+			bot:PivotTo(CFrame.lookAt(at(18), at(0)))
+			char:PivotTo(CFrame.lookAt(at(20.5), at(18)))
+			task.wait(0.2)
+			if BallService.steal(char) then
+				steals += 1
+			end
+			task.wait(1.3)
+		end
+		for _ = 1, 10 do
+			local before = p:GetAttribute("HoopsBlocks") or 0
+			bot:PivotTo(CFrame.lookAt(at(18), at(0)))
+			char:PivotTo(CFrame.lookAt(at(15), at(18)))
+			BallService.debugGive(bot)
+			task.wait(0.3)
+			BallService.block(char)
+			task.wait(0.08)
+			BallService.shoot(bot, Config.SWEET_SPOT)
+			task.wait(1.6)
+			if (p:GetAttribute("HoopsBlocks") or 0) > before then
+				blocks += 1
+			end
+		end
+		bot:SetAttribute("DebugFrozen", nil)
+		print(string.format("[IllegalHoops] defensetest: steals %d/10 from behind, blocks %d/10 timed", steals, blocks))
 	elseif cmd == "box" then
 		DebugService.spawnBoxes(p1Court())
 	elseif cmd == "end" then
