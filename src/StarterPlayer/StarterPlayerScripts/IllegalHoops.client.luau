@@ -1,0 +1,2115 @@
+-- Illegal Hoops client: the lobby entry button, and while on the court the
+-- controls, HUD (scoreboard, event feed, player card, ability bar, item slot),
+-- the join wheel, the results screen, sprint, night lighting and effects.
+local ContextActionService = game:GetService("ContextActionService")
+local Debris = game:GetService("Debris")
+local HttpService = game:GetService("HttpService")
+local Lighting = game:GetService("Lighting")
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local SoundService = game:GetService("SoundService")
+local TweenService = game:GetService("TweenService")
+
+local Shared = ReplicatedStorage:WaitForChild("Shared"):WaitForChild("IllegalHoops")
+local Config = require(Shared.Config)
+local Remotes = require(Shared.Remotes)
+local Motion = require(Shared.Motion)
+local Items = require(Shared.Items)
+local Abilities = require(Shared.Abilities)
+
+local player = Players.LocalPlayer
+local gameState = ReplicatedStorage:WaitForChild("IllegalHoopsState")
+local camera = workspace.CurrentCamera
+local FLAT = Vector3.new(1, 0, 1)
+
+--------------------------------------------------------------------------------
+-- State helpers
+--------------------------------------------------------------------------------
+
+local function character(): Model?
+	return player.Character
+end
+
+local function parts(): (Humanoid?, BasePart?)
+	local char = character()
+	if not char then
+		return nil, nil
+	end
+	return char:FindFirstChildOfClass("Humanoid"), char:FindFirstChild("HumanoidRootPart") :: BasePart?
+end
+
+local function ball(): BasePart?
+	return workspace:FindFirstChild("IllegalHoopsBall") :: BasePart?
+end
+
+local function hasBall(): boolean
+	local b = ball()
+	return b ~= nil and b:GetAttribute("HolderId") == player.UserId
+end
+
+local function now(): number
+	return workspace:GetServerTimeNow()
+end
+
+local function active(name: string): boolean
+	local char = character()
+	return char ~= nil and (char:GetAttribute(name) or 0) > now()
+end
+
+local function stunned(): boolean
+	local char = character()
+	if not char then
+		return true
+	end
+	return (char:GetAttribute("StunnedUntil") or 0) > now() or char:GetAttribute("Dunking") == true
+end
+
+local function myTeam(): string?
+	return player:GetAttribute("HoopsTeam")
+end
+
+local function onCourt(): boolean
+	return myTeam() ~= nil
+end
+
+local function distToMyHoop(): number?
+	local team = myTeam()
+	local _, root = parts()
+	if not team or not root then
+		return nil
+	end
+	local rim = Config.HOOPS[Config.ATTACKS[team]]
+	return ((rim - root.Position) * FLAT).Magnitude
+end
+
+local function dunkRange(): number
+	return if active("LegendUntil") then Config.DUNK_RANGE * 2.6 else Config.DUNK_RANGE
+end
+
+local function flatLook(): Vector3
+	local _, root = parts()
+	local look = (if root then root.CFrame.LookVector else camera.CFrame.LookVector) * FLAT
+	return if look.Magnitude > 0.01 then look.Unit else Vector3.new(0, 0, -1)
+end
+
+local function moveDir(): Vector3
+	local hum = parts()
+	if hum and hum.MoveDirection.Magnitude > 0.1 then
+		return (hum.MoveDirection * FLAT).Unit
+	end
+	local look = camera.CFrame.LookVector * FLAT
+	return if look.Magnitude > 0.01 then look.Unit else flatLook()
+end
+
+local function persona(): any?
+	local raw = player:GetAttribute("HoopsPersona")
+	if typeof(raw) ~= "string" then
+		return nil
+	end
+	local ok, data = pcall(HttpService.JSONDecode, HttpService, raw)
+	return if ok then data else nil
+end
+
+--------------------------------------------------------------------------------
+-- Look: dark asphalt panels, one orange accent, team colours, keycaps.
+--------------------------------------------------------------------------------
+
+local function fontOr(name: string, fallback: Enum.Font): Enum.Font
+	local ok, f = pcall(function()
+		return (Enum.Font :: any)[name]
+	end)
+	return if ok and f then f else fallback
+end
+
+local DISPLAY = fontOr("Bangers", Enum.Font.GothamBlack) -- big street headlines
+local HEAVY = Enum.Font.GothamBlack
+local BOLD = Enum.Font.GothamBold
+local BODY = Enum.Font.GothamMedium
+
+local INK = Color3.fromRGB(14, 14, 18)
+local PANEL = Color3.fromRGB(22, 22, 28)
+local LINE = Color3.fromRGB(58, 58, 70)
+local MUTED = Color3.fromRGB(165, 165, 180)
+local ORANGE = Color3.fromRGB(255, 140, 40)
+local GOLD = Color3.fromRGB(255, 210, 70)
+local WHITE = Color3.new(1, 1, 1)
+
+local playerGui = player:WaitForChild("PlayerGui")
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "HoopsHud"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = false
+gui.Enabled = false
+gui.DisplayOrder = 20
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+gui.Parent = playerGui
+
+local function new(className: string, props: { [string]: any }): any
+	local obj = Instance.new(className)
+	for k, v in props do
+		if k ~= "Parent" then
+			(obj :: any)[k] = v
+		end
+	end
+	if props.Parent then
+		obj.Parent = props.Parent
+	end
+	return obj
+end
+
+local function label(props: { [string]: any }): TextLabel
+	props.BackgroundTransparency = props.BackgroundTransparency or 1
+	props.Font = props.Font or HEAVY
+	props.TextColor3 = props.TextColor3 or WHITE
+	return new("TextLabel", props)
+end
+
+local function corner(parent: Instance, r: number)
+	new("UICorner", { CornerRadius = UDim.new(0, r), Parent = parent })
+end
+
+local function outline(parent: Instance, thickness: number?, color: Color3?, transparency: number?)
+	return new("UIStroke", {
+		Thickness = thickness or 1,
+		Color = color or LINE,
+		Transparency = transparency or 0,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+		Parent = parent,
+	})
+end
+
+local function textStroke(parent: Instance, thickness: number?)
+	return new("UIStroke", {
+		Thickness = thickness or 2,
+		Color = INK,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual,
+		Parent = parent,
+	})
+end
+
+local function panel(props: { [string]: any }): Frame
+	props.BackgroundColor3 = props.BackgroundColor3 or PANEL
+	props.BackgroundTransparency = props.BackgroundTransparency or 0.08
+	props.BorderSizePixel = 0
+	local f = new("Frame", props)
+	corner(f, 6)
+	outline(f, 1, LINE, 0.2)
+	return f
+end
+
+-- A light keyboard key with a darker bottom edge.
+local function keycap(parent: Instance, key: string, pos: UDim2?, size: number?): Frame
+	local s = size or 22
+	local w = math.max(s, #key * 8 + 10)
+	local base = new("Frame", {
+		Size = UDim2.fromOffset(w, s + 3),
+		Position = pos or UDim2.new(),
+		BackgroundColor3 = Color3.fromRGB(120, 120, 132),
+		BorderSizePixel = 0,
+		Parent = parent,
+	})
+	corner(base, 4)
+	local top = label({
+		Size = UDim2.new(1, 0, 0, s),
+		BackgroundTransparency = 0,
+		BackgroundColor3 = Color3.fromRGB(236, 236, 242),
+		Text = key,
+		TextSize = 12,
+		Font = HEAVY,
+		TextColor3 = INK,
+		Parent = base,
+	})
+	corner(top, 4)
+	return base
+end
+
+local sounds: { [string]: Sound } = {}
+local function sfx(name: string, id: string, volume: number?, pitch: number?)
+	local s = sounds[name]
+	if not s then
+		s = new("Sound", { SoundId = id, Volume = volume or 0.5, Parent = SoundService })
+		sounds[name] = s
+	end
+	s.PlaybackSpeed = pitch or 1
+	SoundService:PlayLocalSound(s)
+end
+local function tickSound()
+	sfx("tick", "rbxasset://sounds/clickfast.wav", 0.35, 1.2)
+end
+local function pingSound(pitch: number?)
+	sfx("ping", "rbxasset://sounds/electronicpingshort.wav", 0.5, pitch)
+end
+local function swoosh()
+	sfx("swoosh", "rbxasset://sounds/swoosh.wav", 0.4)
+end
+
+--------------------------------------------------------------------------------
+-- Scoreboard (top centre)
+--------------------------------------------------------------------------------
+
+local board = new("Frame", {
+	Size = UDim2.fromOffset(420, 58),
+	Position = UDim2.new(0.5, -210, 0, 6),
+	BackgroundTransparency = 1,
+	Parent = gui,
+})
+
+local function teamBlock(team: string, x: number): TextLabel
+	local block = new("Frame", {
+		Size = UDim2.new(0.3, 0, 1, 0),
+		Position = UDim2.fromScale(x, 0),
+		BackgroundColor3 = Config.TEAMS[team].color,
+		BorderSizePixel = 0,
+		Parent = board,
+	})
+	corner(block, 6)
+	new("UIGradient", {
+		Color = ColorSequence.new(WHITE, Color3.fromRGB(150, 150, 150)),
+		Rotation = 90,
+		Parent = block,
+	})
+	label({
+		Size = UDim2.new(1, 0, 0, 14),
+		Position = UDim2.fromOffset(0, 3),
+		Text = string.upper(team),
+		TextSize = 11,
+		Font = HEAVY,
+		TextTransparency = 0.25,
+		Parent = block,
+	})
+	local score = label({
+		Size = UDim2.new(1, 0, 1, -12),
+		Position = UDim2.fromOffset(0, 12),
+		Text = "0",
+		TextSize = 40,
+		Font = DISPLAY,
+		Parent = block,
+	})
+	textStroke(score, 2)
+	return score
+end
+local redScore = teamBlock("Red", 0)
+local blueScore = teamBlock("Blue", 0.7)
+
+local mid = panel({
+	Size = UDim2.new(0.38, 0, 1, 0),
+	Position = UDim2.fromScale(0.31, 0),
+	BackgroundColor3 = INK,
+	Parent = board,
+})
+local clock = label({
+	Size = UDim2.new(1, 0, 0.62, 0),
+	Text = "--",
+	TextSize = 30,
+	Font = DISPLAY,
+	Parent = mid,
+})
+local phaseLabel = label({
+	Size = UDim2.new(1, 0, 0.32, 0),
+	Position = UDim2.fromScale(0, 0.62),
+	Text = "",
+	TextSize = 11,
+	Font = BOLD,
+	TextColor3 = ORANGE,
+	Parent = mid,
+})
+
+local possession = label({
+	Size = UDim2.fromOffset(240, 22),
+	Position = UDim2.new(0.5, -120, 0, 68),
+	BackgroundTransparency = 0.15,
+	BackgroundColor3 = INK,
+	Text = "",
+	TextSize = 13,
+	Font = BOLD,
+	Parent = gui,
+})
+corner(possession, 11)
+
+--------------------------------------------------------------------------------
+-- Event feed (top left)
+--------------------------------------------------------------------------------
+
+local feed = new("Frame", {
+	Size = UDim2.fromOffset(300, 150),
+	Position = UDim2.fromOffset(12, 10),
+	BackgroundTransparency = 1,
+	Parent = gui,
+})
+new("UIListLayout", {
+	Padding = UDim.new(0, 4),
+	SortOrder = Enum.SortOrder.LayoutOrder,
+	VerticalAlignment = Enum.VerticalAlignment.Top,
+	Parent = feed,
+})
+local feedOrder = 0
+
+local function pushFeed(text: string, color: Color3?)
+	feedOrder += 1
+	local row = new("Frame", {
+		Size = UDim2.new(1, 0, 0, 22),
+		BackgroundColor3 = INK,
+		BackgroundTransparency = 0.25,
+		BorderSizePixel = 0,
+		LayoutOrder = -feedOrder,
+		Parent = feed,
+	})
+	corner(row, 4)
+	new("Frame", {
+		Size = UDim2.new(0, 3, 1, -6),
+		Position = UDim2.fromOffset(4, 3),
+		BackgroundColor3 = color or ORANGE,
+		BorderSizePixel = 0,
+		Parent = row,
+	})
+	local text_ = label({
+		Size = UDim2.new(1, -16, 1, 0),
+		Position = UDim2.fromOffset(12, 0),
+		Text = text,
+		TextSize = 13,
+		Font = BOLD,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Parent = row,
+	})
+	local rows = {}
+	for _, child in feed:GetChildren() do
+		if child:IsA("Frame") then
+			table.insert(rows, child)
+		end
+	end
+	table.sort(rows, function(a, b)
+		return a.LayoutOrder > b.LayoutOrder
+	end)
+	for i = 6, #rows do
+		rows[i]:Destroy()
+	end
+	task.delay(6, function()
+		if row.Parent then
+			local info = TweenInfo.new(0.6)
+			TweenService:Create(row, info, { BackgroundTransparency = 1 }):Play()
+			TweenService:Create(text_, info, { TextTransparency = 1 }):Play()
+			task.wait(0.6)
+			row:Destroy()
+		end
+	end)
+end
+
+--------------------------------------------------------------------------------
+-- Top right: team tag + leave
+--------------------------------------------------------------------------------
+
+local teamTag = label({
+	Size = UDim2.fromOffset(200, 20),
+	Position = UDim2.new(1, -212, 0, 10),
+	TextXAlignment = Enum.TextXAlignment.Right,
+	TextSize = 14,
+	Font = HEAVY,
+	Parent = gui,
+})
+textStroke(teamTag, 1.5)
+
+local leaveButton = new("TextButton", {
+	Name = "Leave",
+	Text = "LEAVE COURT",
+	Size = UDim2.fromOffset(140, 32),
+	Position = UDim2.new(1, -152, 0, 36),
+	BackgroundColor3 = INK,
+	BackgroundTransparency = 0.1,
+	TextColor3 = WHITE,
+	Font = BOLD,
+	TextSize = 13,
+	AutoButtonColor = true,
+	Parent = gui,
+})
+corner(leaveButton, 6)
+outline(leaveButton, 1, LINE)
+
+--------------------------------------------------------------------------------
+-- Announcements, pops, shot meter
+--------------------------------------------------------------------------------
+
+local announceLabel = label({
+	Size = UDim2.new(0.9, 0, 0, 74),
+	Position = UDim2.new(0.05, 0, 0.2, 0),
+	Text = "",
+	TextScaled = true,
+	Font = DISPLAY,
+	TextTransparency = 1,
+	Parent = gui,
+})
+local announceStroke = textStroke(announceLabel, 4)
+announceStroke.Transparency = 1
+local announceSize = new("UITextSizeConstraint", { MaxTextSize = 64, Parent = announceLabel })
+
+local popLabel = label({
+	Size = UDim2.fromOffset(320, 30),
+	Position = UDim2.new(0.5, -160, 0.5, 70),
+	Text = "",
+	TextSize = 24,
+	Font = DISPLAY,
+	TextTransparency = 1,
+	Parent = gui,
+})
+local popStroke = textStroke(popLabel, 2)
+
+local meter = new("Frame", {
+	Size = UDim2.fromOffset(16, 140),
+	Position = UDim2.new(0.5, 70, 0.5, -90),
+	BackgroundColor3 = INK,
+	BackgroundTransparency = 0.1,
+	BorderSizePixel = 0,
+	Visible = false,
+	Parent = gui,
+})
+corner(meter, 4)
+outline(meter, 2, WHITE, 0.6)
+local meterMax = Config.OVERCHARGE
+local function band(center: number, half: number, color: Color3, z: number)
+	new("Frame", {
+		BorderSizePixel = 0,
+		BackgroundColor3 = color,
+		Size = UDim2.new(1, 0, half * 2 / meterMax, 0),
+		Position = UDim2.new(0, 0, 1 - (center + half) / meterMax, 0),
+		ZIndex = z,
+		Parent = meter,
+	})
+end
+band(Config.SWEET_SPOT, Config.PERFECT_WINDOW + Config.SHOT_WINDOW * 0.4, Color3.fromRGB(230, 200, 60), 2)
+band(Config.SWEET_SPOT, Config.PERFECT_WINDOW, Color3.fromRGB(60, 230, 110), 3)
+local fill = new("Frame", {
+	BorderSizePixel = 0,
+	BackgroundColor3 = WHITE,
+	BackgroundTransparency = 0.25,
+	AnchorPoint = Vector2.new(0, 1),
+	Position = UDim2.fromScale(0, 1),
+	Size = UDim2.fromScale(1, 0),
+	ZIndex = 4,
+	Parent = meter,
+})
+local tick = new("Frame", {
+	BorderSizePixel = 0,
+	BackgroundColor3 = Color3.fromRGB(255, 60, 60),
+	AnchorPoint = Vector2.new(0, 0.5),
+	Size = UDim2.new(1.8, 0, 0, 3),
+	Position = UDim2.new(-0.4, 0, 1, 0),
+	ZIndex = 5,
+	Parent = meter,
+})
+
+local hint = label({
+	Size = UDim2.fromOffset(320, 24),
+	Position = UDim2.new(0.5, -160, 1, -232),
+	Text = "",
+	TextSize = 20,
+	Font = DISPLAY,
+	TextColor3 = GOLD,
+	Parent = gui,
+})
+textStroke(hint, 2)
+
+--------------------------------------------------------------------------------
+-- Player card (bottom left): who you rolled, stat bars, stamina
+--------------------------------------------------------------------------------
+
+local STATS = {
+	{ key = "shooting", short = "SHO" },
+	{ key = "dribbling", short = "DRB" },
+	{ key = "defense", short = "DEF" },
+	{ key = "speed", short = "SPD" },
+	{ key = "stamina", short = "STA" },
+}
+
+local card = panel({
+	Size = UDim2.fromOffset(230, 150),
+	Position = UDim2.new(0, 12, 1, -162),
+	Parent = gui,
+})
+local cardStroke = card:FindFirstChildOfClass("UIStroke") :: UIStroke
+local cardName = label({
+	Size = UDim2.new(1, -20, 0, 22),
+	Position = UDim2.fromOffset(10, 6),
+	Text = "STREET BALLER",
+	TextSize = 18,
+	Font = DISPLAY,
+	TextXAlignment = Enum.TextXAlignment.Left,
+	TextTruncate = Enum.TextTruncate.AtEnd,
+	Parent = card,
+})
+local cardSub = label({
+	Size = UDim2.new(1, -20, 0, 14),
+	Position = UDim2.fromOffset(10, 28),
+	Text = "SF · 70 OVR",
+	TextSize = 11,
+	Font = BOLD,
+	TextColor3 = MUTED,
+	TextXAlignment = Enum.TextXAlignment.Left,
+	Parent = card,
+})
+local hofBadge = label({
+	Size = UDim2.fromOffset(44, 16),
+	Position = UDim2.new(1, -54, 0, 9),
+	BackgroundTransparency = 0,
+	BackgroundColor3 = GOLD,
+	Text = "HOF",
+	TextSize = 11,
+	TextColor3 = INK,
+	Visible = false,
+	Parent = card,
+})
+corner(hofBadge, 3)
+
+local statFills: { [string]: Frame } = {}
+local statValues: { [string]: TextLabel } = {}
+for i, stat in STATS do
+	local y = 46 + (i - 1) * 15
+	label({
+		Size = UDim2.fromOffset(30, 12),
+		Position = UDim2.fromOffset(10, y),
+		Text = stat.short,
+		TextSize = 10,
+		Font = BOLD,
+		TextColor3 = MUTED,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Parent = card,
+	})
+	local back = new("Frame", {
+		Size = UDim2.new(1, -82, 0, 6),
+		Position = UDim2.fromOffset(42, y + 3),
+		BackgroundColor3 = Color3.fromRGB(44, 44, 54),
+		BorderSizePixel = 0,
+		Parent = card,
+	})
+	corner(back, 3)
+	local f = new("Frame", {
+		Size = UDim2.fromScale(0.66, 1),
+		BackgroundColor3 = ORANGE,
+		BorderSizePixel = 0,
+		Parent = back,
+	})
+	corner(f, 3)
+	statFills[stat.key] = f
+	statValues[stat.key] = label({
+		Size = UDim2.fromOffset(28, 12),
+		Position = UDim2.new(1, -36, 0, y),
+		Text = "66",
+		TextSize = 11,
+		Font = HEAVY,
+		TextXAlignment = Enum.TextXAlignment.Right,
+		Parent = card,
+	})
+end
+
+label({
+	Size = UDim2.fromOffset(60, 12),
+	Position = UDim2.fromOffset(10, 125),
+	Text = "STAMINA",
+	TextSize = 10,
+	Font = BOLD,
+	TextColor3 = MUTED,
+	TextXAlignment = Enum.TextXAlignment.Left,
+	Parent = card,
+})
+local staminaBack = new("Frame", {
+	Size = UDim2.new(1, -82, 0, 6),
+	Position = UDim2.fromOffset(72, 128),
+	BackgroundColor3 = Color3.fromRGB(44, 44, 54),
+	BorderSizePixel = 0,
+	Parent = card,
+})
+corner(staminaBack, 3)
+local staminaFill = new("Frame", {
+	Size = UDim2.fromScale(1, 1),
+	BackgroundColor3 = Color3.fromRGB(90, 220, 140),
+	BorderSizePixel = 0,
+	Parent = staminaBack,
+})
+corner(staminaFill, 3)
+
+local function statColor(v: number): Color3
+	if v >= 90 then
+		return GOLD
+	elseif v >= 80 then
+		return Color3.fromRGB(90, 220, 140)
+	elseif v >= 70 then
+		return ORANGE
+	end
+	return Color3.fromRGB(220, 90, 80)
+end
+
+local function refreshCard()
+	local p = persona()
+	local stats = p and p.stats or {}
+	cardName.Text = if p then string.upper(p.name) else "STREET BALLER"
+	cardSub.Text = if p
+		then string.format(
+			"%s · %d OVR%s",
+			p.position or "?",
+			p.overall or 0,
+			if p.school then " · " .. string.upper(p.school) else ""
+		)
+		else "SPINNING THE WHEEL…"
+	hofBadge.Visible = p ~= nil and p.hof == true
+	cardStroke.Color = if p and p.hof then GOLD else LINE
+	cardStroke.Thickness = if p and p.hof then 2 else 1
+	for _, stat in STATS do
+		local v = stats[stat.key] or 66
+		statValues[stat.key].Text = tostring(v)
+		local f = statFills[stat.key]
+		f.BackgroundColor3 = statColor(v)
+		TweenService:Create(f, TweenInfo.new(0.5, Enum.EasingStyle.Quad), { Size = UDim2.fromScale(v / 99, 1) }):Play()
+	end
+end
+player:GetAttributeChangedSignal("HoopsPersona"):Connect(refreshCard)
+
+--------------------------------------------------------------------------------
+-- Bottom centre: moves strip, ability bar, item slot
+--------------------------------------------------------------------------------
+
+local dock = new("Frame", {
+	Size = UDim2.fromOffset(470, 108),
+	Position = UDim2.new(0.5, -235, 1, -116),
+	BackgroundTransparency = 1,
+	Parent = gui,
+})
+
+-- Moves strip: keycaps that change with possession.
+local moves = new("Frame", {
+	Size = UDim2.new(1, 120, 0, 30),
+	Position = UDim2.fromOffset(-60, -28),
+	BackgroundTransparency = 1,
+	Parent = dock,
+})
+new("UIListLayout", {
+	FillDirection = Enum.FillDirection.Horizontal,
+	Padding = UDim.new(0, 8),
+	VerticalAlignment = Enum.VerticalAlignment.Center,
+	HorizontalAlignment = Enum.HorizontalAlignment.Center,
+	Parent = moves,
+})
+
+type MoveChip = { frame: Frame, text: TextLabel, base: string, cd: string?, withBall: boolean? }
+local chips: { MoveChip } = {}
+local function chip(key: string, text: string, withBall: boolean?, cd: string?): MoveChip
+	local frame = new("Frame", {
+		AutomaticSize = Enum.AutomaticSize.X,
+		Size = UDim2.fromOffset(0, 26),
+		BackgroundTransparency = 1,
+		Parent = moves,
+	})
+	new("UIListLayout", {
+		FillDirection = Enum.FillDirection.Horizontal,
+		Padding = UDim.new(0, 4),
+		VerticalAlignment = Enum.VerticalAlignment.Center,
+		Parent = frame,
+	})
+	keycap(frame, key)
+	local t = label({
+		AutomaticSize = Enum.AutomaticSize.X,
+		Size = UDim2.fromOffset(0, 20),
+		Text = text,
+		TextSize = 12,
+		Font = BOLD,
+		Parent = frame,
+	})
+	textStroke(t, 1.5)
+	local c = { frame = frame, text = t, base = text, cd = cd, withBall = withBall }
+	table.insert(chips, c)
+	return c
+end
+chip("LMB", "SHOOT", true)
+chip("Q", "PASS", true)
+chip("Z", "HESI", true, "Move")
+chip("X", "STEP-BACK", true, "Move")
+chip("C", "SPIN", true, "Move")
+chip("F", "SHOVE", nil, "Shove")
+chip("R", "TACKLE", false, "Tackle")
+chip("SHIFT", "SPRINT", nil)
+
+-- Ability bar
+local ability = panel({
+	Size = UDim2.new(1, -80, 0, 40),
+	Position = UDim2.fromOffset(0, 40),
+	BackgroundColor3 = INK,
+	Parent = dock,
+})
+local abilityStroke = ability:FindFirstChildOfClass("UIStroke") :: UIStroke
+local abilityFill = new("Frame", {
+	Size = UDim2.fromScale(0, 1),
+	BackgroundColor3 = ORANGE,
+	BackgroundTransparency = 0.25,
+	BorderSizePixel = 0,
+	Parent = ability,
+})
+corner(abilityFill, 6)
+local abilityGradient = new("UIGradient", {
+	Color = ColorSequence.new(Color3.fromRGB(255, 255, 255), Color3.fromRGB(170, 170, 170)),
+	Parent = abilityFill,
+})
+keycap(ability, "G", UDim2.fromOffset(8, 7), 24)
+local abilityName = label({
+	Size = UDim2.new(1, -110, 1, 0),
+	Position = UDim2.fromOffset(44, 0),
+	Text = "SIGNATURE",
+	TextSize = 18,
+	Font = DISPLAY,
+	TextXAlignment = Enum.TextXAlignment.Left,
+	Parent = ability,
+})
+textStroke(abilityName, 1.5)
+local abilityPct = label({
+	Size = UDim2.fromOffset(60, 40),
+	Position = UDim2.new(1, -68, 0, 0),
+	Text = "0%",
+	TextSize = 18,
+	Font = DISPLAY,
+	TextXAlignment = Enum.TextXAlignment.Right,
+	Parent = ability,
+})
+textStroke(abilityPct, 1.5)
+
+-- Item slot
+local itemSlot = panel({
+	Size = UDim2.fromOffset(70, 70),
+	Position = UDim2.new(1, -70, 0, 10),
+	BackgroundColor3 = INK,
+	Parent = dock,
+})
+local itemStroke = itemSlot:FindFirstChildOfClass("UIStroke") :: UIStroke
+local itemIcon = label({
+	Size = UDim2.new(1, -8, 1, -22),
+	Position = UDim2.fromOffset(4, 4),
+	Text = "?",
+	TextScaled = true,
+	Font = DISPLAY,
+	TextColor3 = Color3.fromRGB(70, 70, 82),
+	Parent = itemSlot,
+})
+local itemName = label({
+	Size = UDim2.new(1, -4, 0, 14),
+	Position = UDim2.new(0, 2, 1, -18),
+	Text = "NO ITEM",
+	TextSize = 9,
+	Font = BOLD,
+	TextColor3 = MUTED,
+	TextTruncate = Enum.TextTruncate.AtEnd,
+	Parent = itemSlot,
+})
+keycap(itemSlot, "T", UDim2.new(1, -16, 0, -10), 20)
+
+local ITEM_GLYPH =
+	{ Rocket = "»", Freeze = "❄", Banana = "◗", Magnet = "U", Bubble = "◯", Thunder = "ϟ", Giant = "▲" }
+
+local function refreshItem()
+	local id = player:GetAttribute("HoopsItem")
+	local item = id and Items.BY_ID[id]
+	if item then
+		itemIcon.Text = ITEM_GLYPH[item.id] or "!"
+		itemIcon.TextColor3 = item.color
+		itemName.Text = string.upper(item.name)
+		itemName.TextColor3 = WHITE
+		itemStroke.Color = item.color
+		itemStroke.Thickness = 2
+	else
+		itemIcon.Text = "?"
+		itemIcon.TextColor3 = Color3.fromRGB(70, 70, 82)
+		itemName.Text = "GRAB A ? BOX"
+		itemName.TextColor3 = MUTED
+		itemStroke.Color = LINE
+		itemStroke.Thickness = 1
+	end
+end
+player:GetAttributeChangedSignal("HoopsItem"):Connect(refreshItem)
+
+--------------------------------------------------------------------------------
+-- Join wheel
+--------------------------------------------------------------------------------
+
+local wheelGui = new("ScreenGui", {
+	Name = "HoopsWheel",
+	ResetOnSpawn = false,
+	DisplayOrder = 40,
+	Enabled = false,
+	IgnoreGuiInset = true,
+	Parent = playerGui,
+})
+local wheelShade = new("Frame", {
+	Size = UDim2.fromScale(1, 1),
+	BackgroundColor3 = Color3.new(0, 0, 0),
+	BackgroundTransparency = 0.45,
+	Active = true, -- clicks here don't shoot
+	Parent = wheelGui,
+})
+-- The shade covers the screen; the stage holds the wheel and scales on small screens.
+local wheelStage = new("Frame", {
+	Size = UDim2.fromScale(1, 1),
+	Position = UDim2.fromScale(0.5, 0.5),
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	BackgroundTransparency = 1,
+	Parent = wheelShade,
+})
+local wheelTitle = label({
+	Size = UDim2.new(1, 0, 0, 50),
+	Position = UDim2.new(0, 0, 0.5, -270),
+	Text = "WHO ARE YOU TONIGHT?",
+	TextSize = 44,
+	Font = DISPLAY,
+	Parent = wheelStage,
+})
+textStroke(wheelTitle, 3)
+local wheelOdds = label({
+	Size = UDim2.new(1, 0, 0, 18),
+	Position = UDim2.new(0, 0, 0.5, -222),
+	Text = "",
+	TextSize = 13,
+	Font = BOLD,
+	TextColor3 = GOLD,
+	Parent = wheelStage,
+})
+textStroke(wheelOdds, 1.5)
+
+-- Everything on the wheel screen shrinks together on short screens.
+local wheelScale = new("UIScale", { Parent = wheelStage })
+local function fitWheel()
+	local view = camera.ViewportSize
+	wheelScale.Scale = math.clamp(math.min(view.Y / 760, view.X / 640), 0.5, 1)
+end
+camera:GetPropertyChangedSignal("ViewportSize"):Connect(fitWheel)
+fitWheel()
+
+local WHEEL_SIZE = 380
+local wheelHolder = new("Frame", {
+	Size = UDim2.fromOffset(WHEEL_SIZE, WHEEL_SIZE),
+	Position = UDim2.new(0.5, 0, 0.5, -10),
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	BackgroundTransparency = 1,
+	Parent = wheelStage,
+})
+local wheel = new("Frame", {
+	Size = UDim2.fromScale(1, 1),
+	BackgroundColor3 = Color3.fromRGB(28, 22, 18),
+	Parent = wheelHolder,
+})
+new("UICorner", { CornerRadius = UDim.new(0.5, 0), Parent = wheel })
+outline(wheel, 6, ORANGE)
+local hub = new("Frame", {
+	Size = UDim2.fromOffset(64, 64),
+	Position = UDim2.fromScale(0.5, 0.5),
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	BackgroundColor3 = ORANGE,
+	ZIndex = 5,
+	Parent = wheelHolder,
+})
+new("UICorner", { CornerRadius = UDim.new(0.5, 0), Parent = hub })
+outline(hub, 3, INK)
+label({
+	Size = UDim2.fromScale(1, 1),
+	Text = "SPIN",
+	TextSize = 16,
+	Font = DISPLAY,
+	TextColor3 = INK,
+	ZIndex = 6,
+	Parent = hub,
+})
+-- Pointer at the top
+local pointer = label({
+	Size = UDim2.fromOffset(40, 40),
+	Position = UDim2.new(0.5, -20, 0, -30),
+	Text = "▼",
+	TextSize = 40,
+	Font = HEAVY,
+	TextColor3 = WHITE,
+	ZIndex = 6,
+	Parent = wheelHolder,
+})
+textStroke(pointer, 3)
+
+-- Result card under the wheel
+local result = panel({
+	Size = UDim2.fromOffset(420, 120),
+	Position = UDim2.new(0.5, -210, 0.5, 200),
+	BackgroundColor3 = INK,
+	Visible = false,
+	Parent = wheelStage,
+})
+local resultStroke = result:FindFirstChildOfClass("UIStroke") :: UIStroke
+local resultName = label({
+	Size = UDim2.new(1, -20, 0, 34),
+	Position = UDim2.fromOffset(10, 6),
+	Text = "",
+	TextSize = 32,
+	Font = DISPLAY,
+	Parent = result,
+})
+textStroke(resultName, 2)
+local resultSub = label({
+	Size = UDim2.new(1, -20, 0, 16),
+	Position = UDim2.fromOffset(10, 40),
+	Text = "",
+	TextSize = 12,
+	Font = BOLD,
+	TextColor3 = MUTED,
+	Parent = result,
+})
+local resultAbility = label({
+	Size = UDim2.new(1, -20, 0, 18),
+	Position = UDim2.fromOffset(10, 60),
+	Text = "",
+	TextSize = 14,
+	Font = HEAVY,
+	TextColor3 = ORANGE,
+	Parent = result,
+})
+local resultBlurb = label({
+	Size = UDim2.new(1, -20, 0, 32),
+	Position = UDim2.fromOffset(10, 80),
+	Text = "",
+	TextSize = 12,
+	Font = BODY,
+	TextWrapped = true,
+	TextColor3 = MUTED,
+	Parent = result,
+})
+
+local wheelSpinning = false
+local wheelToken = 0
+
+local function clearWheel()
+	for _, child in wheel:GetChildren() do
+		if child:IsA("GuiObject") then
+			child:Destroy()
+		end
+	end
+end
+
+local function buildWheel(slots: { any })
+	clearWheel()
+	local n = #slots
+	local step = 360 / n
+	local r = WHEEL_SIZE / 2
+	for i, slot in slots do
+		local angle = (i - 1) * step
+		local rad = math.rad(angle)
+		-- Divider between slices
+		local dRad = math.rad(angle + step / 2)
+		new("Frame", {
+			Size = UDim2.fromOffset(3, r - 34),
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.new(0.5, math.sin(dRad) * (r + 34) / 2, 0.5, -math.cos(dRad) * (r + 34) / 2),
+			Rotation = angle + step / 2,
+			BackgroundColor3 = Color3.fromRGB(70, 55, 45),
+			BorderSizePixel = 0,
+			Parent = wheel,
+		})
+		-- Slice card, text reading across the slice
+		local dist = r * 0.62
+		local tile = new("Frame", {
+			Size = UDim2.fromOffset(110, 58),
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.new(0.5, math.sin(rad) * dist, 0.5, -math.cos(rad) * dist),
+			Rotation = angle,
+			BackgroundColor3 = if slot.hof
+				then GOLD
+				elseif i % 2 == 0 then Color3.fromRGB(44, 36, 30)
+				else Color3.fromRGB(58, 46, 36),
+			BorderSizePixel = 0,
+			Parent = wheel,
+		})
+		corner(tile, 6)
+		if slot.hof then
+			outline(tile, 2, WHITE)
+		end
+		local textColor = if slot.hof then INK else WHITE
+		label({
+			Size = UDim2.new(1, -6, 0, 14),
+			Position = UDim2.fromOffset(3, 4),
+			Text = if slot.hof
+				then "HALL OF FAME"
+				else string.format("%s · %d", slot.position or "?", slot.overall or 0),
+			TextSize = 10,
+			Font = HEAVY,
+			TextColor3 = if slot.hof then Color3.fromRGB(90, 50, 0) else ORANGE,
+			Parent = tile,
+		})
+		label({
+			Size = UDim2.new(1, -6, 0, 34),
+			Position = UDim2.fromOffset(3, 19),
+			Text = string.upper(slot.name or "?"),
+			TextScaled = true,
+			TextWrapped = true,
+			Font = HEAVY,
+			TextColor3 = textColor,
+			Parent = tile,
+		})
+	end
+end
+
+local function showResult(slot: any)
+	local ab = Abilities.forPersona(slot.position, slot.hof)
+	resultName.Text = string.upper(slot.name or "?")
+	resultName.TextColor3 = if slot.hof then GOLD else WHITE
+	resultSub.Text = string.format(
+		"%s · %d OVR%s",
+		slot.position or "?",
+		slot.overall or 0,
+		if slot.school then " · " .. string.upper(slot.school) else ""
+	)
+	resultAbility.Text = if slot.hof
+		then "HALL OF FAME · ADDED TO YOUR COLLECTION"
+		else "SIGNATURE: " .. string.upper(ab.name) .. "  [G]"
+	resultAbility.TextColor3 = if slot.hof then GOLD else ORANGE
+	resultBlurb.Text = if slot.hof
+		then Abilities.legendName(slot.name) .. " [G]: " .. ab.blurb .. " for " .. Config.LEGEND_TIME .. "s."
+		else ab.blurb .. "."
+	resultStroke.Color = if slot.hof then GOLD else ORANGE
+	resultStroke.Thickness = 2
+	result.Visible = true
+	result.Size = UDim2.fromOffset(380, 100)
+	TweenService:Create(result, TweenInfo.new(0.35, Enum.EasingStyle.Back), { Size = UDim2.fromOffset(420, 120) })
+		:Play()
+end
+
+local function spinWheel(slots: { any }, winner: number, spinTime: number, info: any?)
+	wheelToken += 1
+	local token = wheelToken
+	wheelSpinning = true
+	buildWheel(slots)
+	result.Visible = false
+	local hofCount = 0
+	for _, slot in slots do
+		if slot.hof then
+			hofCount += 1
+		end
+	end
+	wheelOdds.Text = if hofCount > 0
+		then string.format(
+			"%d HALL OF FAME SLICE%s ON THE WHEEL · %.1f%% EACH",
+			hofCount,
+			if hofCount > 1 then "S" else "",
+			Config.WHEEL_HOF_CHANCE * 100
+		)
+		else "NO HALL OF FAMERS THIS SPIN"
+	local lucky = info and info.lucky
+	wheelTitle.Text = if lucky then "LUCKY SPIN!" else "WHO ARE YOU TONIGHT?"
+	wheelTitle.TextColor3 = if lucky then GOLD else WHITE
+	if not lucky and info and info.untilLucky then
+		wheelOdds.Text ..= string.format("  ·  LUCKY SPIN IN %d", info.untilLucky)
+	end
+	wheelGui.Enabled = true
+	wheel.Rotation = 0
+
+	local step = 360 / #slots
+	local jitter = (math.random() - 0.5) * step * 0.6
+	local target = -(360 * 6 + (winner - 1) * step) + jitter
+	local tween =
+		TweenService:Create(wheel, TweenInfo.new(spinTime, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {
+			Rotation = target,
+		})
+	tween:Play()
+	-- Click each time a divider passes the pointer.
+	local lastSlice = 0
+	local conn = RunService.RenderStepped:Connect(function()
+		local slice = math.floor((-wheel.Rotation + step / 2) / step)
+		if slice ~= lastSlice then
+			lastSlice = slice
+			tickSound()
+			pointer.Rotation = 18
+			TweenService:Create(pointer, TweenInfo.new(0.12), { Rotation = 0 }):Play()
+		end
+	end)
+	task.delay(spinTime, function()
+		conn:Disconnect()
+		if token ~= wheelToken then
+			return
+		end
+		wheelSpinning = false
+		local slot = slots[winner]
+		showResult(slot)
+		pingSound(if slot.hof then 1.5 else 1)
+		if slot.hof then
+			for _ = 1, 3 do
+				TweenService:Create(wheel, TweenInfo.new(0.1), { Size = UDim2.fromScale(1.04, 1.04) }):Play()
+				task.wait(0.12)
+				TweenService:Create(wheel, TweenInfo.new(0.1), { Size = UDim2.fromScale(1, 1) }):Play()
+				task.wait(0.12)
+			end
+		end
+		task.wait(if slot.hof then 4 else 2.6)
+		if token == wheelToken then
+			wheelGui.Enabled = false
+		end
+	end)
+end
+
+Remotes.Wheel.OnClientEvent:Connect(function(slots: { any }, winner: number, spinTime: number, info: any?)
+	if onCourt() and typeof(slots) == "table" and slots[winner] then
+		spinWheel(slots, winner, spinTime, info)
+	end
+end)
+
+-- Click to skip the result card.
+wheelShade.InputBegan:Connect(function(input)
+	if
+		not wheelSpinning
+		and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch)
+	then
+		wheelToken += 1
+		wheelGui.Enabled = false
+	end
+end)
+
+--------------------------------------------------------------------------------
+-- Results screen
+--------------------------------------------------------------------------------
+
+local results = panel({
+	Size = UDim2.fromOffset(460, 330),
+	Position = UDim2.new(0.5, -230, 0.5, -150),
+	BackgroundColor3 = INK,
+	Visible = false,
+	ZIndex = 10,
+	Parent = gui,
+})
+local resultsTitle = label({
+	Size = UDim2.new(1, 0, 0, 44),
+	Position = UDim2.fromOffset(0, 8),
+	Text = "",
+	TextSize = 40,
+	Font = DISPLAY,
+	ZIndex = 11,
+	Parent = results,
+})
+textStroke(resultsTitle, 2)
+local resultsMvp = label({
+	Size = UDim2.new(1, 0, 0, 18),
+	Position = UDim2.fromOffset(0, 52),
+	Text = "",
+	TextSize = 13,
+	Font = HEAVY,
+	TextColor3 = GOLD,
+	ZIndex = 11,
+	Parent = results,
+})
+local resultsList = new("Frame", {
+	Size = UDim2.new(1, -24, 0, 196),
+	Position = UDim2.fromOffset(12, 78),
+	BackgroundTransparency = 1,
+	ZIndex = 11,
+	Parent = results,
+})
+new("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder, Parent = resultsList })
+local resultsCash = label({
+	Size = UDim2.new(1, 0, 0, 30),
+	Position = UDim2.new(0, 0, 1, -40),
+	Text = "",
+	TextSize = 22,
+	Font = DISPLAY,
+	TextColor3 = Color3.fromRGB(110, 235, 130),
+	ZIndex = 11,
+	Parent = results,
+})
+textStroke(resultsCash, 1.5)
+
+local function resultRow(order: number, cols: { string }, color: Color3, bold: boolean?)
+	local row = new("Frame", {
+		Size = UDim2.new(1, 0, 0, 20),
+		BackgroundTransparency = if order % 2 == 0 then 1 else 0.85,
+		BackgroundColor3 = WHITE,
+		BorderSizePixel = 0,
+		LayoutOrder = order,
+		ZIndex = 11,
+		Parent = resultsList,
+	})
+	local widths = { 0.36, 0.36, 0.14, 0.14 }
+	local x = 0
+	for i, text in cols do
+		label({
+			Size = UDim2.new(widths[i], -6, 1, 0),
+			Position = UDim2.new(x, 6, 0, 0),
+			Text = text,
+			TextSize = 12,
+			Font = if bold then HEAVY else BOLD,
+			TextColor3 = if i == 1 then color else (if bold then MUTED else WHITE),
+			TextXAlignment = if i <= 2 then Enum.TextXAlignment.Left else Enum.TextXAlignment.Right,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			ZIndex = 12,
+			Parent = row,
+		})
+		x += widths[i]
+	end
+end
+
+local function fmtCash(n: number): string
+	local s = tostring(math.floor(n))
+	repeat
+		local k
+		s, k = string.gsub(s, "^(-?%d+)(%d%d%d)", "%1,%2")
+	until k == 0
+	return "$" .. s
+end
+
+local resultsToken = 0
+Remotes.Results.OnClientEvent:Connect(function(summary: any)
+	if not onCourt() or typeof(summary) ~= "table" then
+		return
+	end
+	resultsToken += 1
+	local token = resultsToken
+	for _, child in resultsList:GetChildren() do
+		if child:IsA("Frame") then
+			child:Destroy()
+		end
+	end
+	local winner = summary.winner
+	resultsTitle.Text = if winner
+		then string.format("%s WINS  %d–%d", string.upper(winner), summary.red or 0, summary.blue or 0)
+		else string.format("DRAW  %d–%d", summary.red or 0, summary.blue or 0)
+	resultsTitle.TextColor3 = if winner and Config.TEAMS[winner] then Config.TEAMS[winner].color else WHITE
+	resultsMvp.Text = if summary.mvp then "MVP: " .. string.upper(summary.mvp) else ""
+	resultRow(0, { "BALLER", "PLAYING AS", "PTS", "HITS" }, MUTED, true)
+	for i, line in summary.lines or {} do
+		if i > 8 then
+			break
+		end
+		local color = if line.team and Config.TEAMS[line.team] then Config.TEAMS[line.team].color else WHITE
+		local name = line.name .. (if line.userId == player.UserId then " (YOU)" else "")
+		resultRow(i, {
+			name,
+			(if line.hof then "★ " else "") .. (line.card or ""),
+			tostring(line.pts or 0),
+			tostring(line.hits or 0),
+		}, color)
+	end
+	resultsCash.Text = if summary.cash then "+" .. fmtCash(summary.cash) .. " TO YOUR COLLEGE HOOPS WALLET" else ""
+	results.Visible = true
+	pingSound(1.2)
+	task.delay(Config.END_TIME - 0.5, function()
+		if token == resultsToken then
+			results.Visible = false
+		end
+	end)
+end)
+
+--------------------------------------------------------------------------------
+-- Announcements & effects
+--------------------------------------------------------------------------------
+
+local announceToken = 0
+local function announce(text: string, color: Color3?, small: boolean?)
+	announceToken += 1
+	local token = announceToken
+	announceLabel.Text = text
+	announceLabel.TextColor3 = color or WHITE
+	announceSize.MaxTextSize = if small then 38 else 66
+	announceLabel.TextTransparency = 0
+	announceStroke.Transparency = 0
+	announceLabel.Position = UDim2.new(0.05, 0, 0.19, 0)
+	announceLabel.Rotation = -2
+	TweenService:Create(announceLabel, TweenInfo.new(0.25, Enum.EasingStyle.Back), {
+		Position = UDim2.new(0.05, 0, 0.21, 0),
+		Rotation = 0,
+	}):Play()
+	task.delay(2.2, function()
+		if token ~= announceToken then
+			return
+		end
+		local info = TweenInfo.new(0.5)
+		TweenService:Create(announceLabel, info, { TextTransparency = 1 }):Play()
+		TweenService:Create(announceStroke, info, { Transparency = 1 }):Play()
+	end)
+end
+
+local function pop(text: string, color: Color3)
+	popLabel.Text = text
+	popLabel.TextColor3 = color
+	popLabel.TextTransparency = 0
+	popStroke.Transparency = 0
+	local info = TweenInfo.new(1.2)
+	TweenService:Create(popLabel, info, { TextTransparency = 1 }):Play()
+	TweenService:Create(popStroke, info, { Transparency = 1 }):Play()
+end
+
+local shakeUntil, shakePower = 0, 0
+local function shake(power: number, duration: number)
+	shakePower = math.max(shakePower, power)
+	shakeUntil = math.max(shakeUntil, os.clock() + duration)
+end
+
+local function burst(pos: Vector3, color: Color3, count: number, speed: number)
+	local p = new("Part", {
+		Anchored = true,
+		CanCollide = false,
+		CanQuery = false,
+		CanTouch = false,
+		Transparency = 1,
+		Size = Vector3.one,
+		Position = pos,
+		Parent = workspace,
+	})
+	local e = new("ParticleEmitter", {
+		Color = ColorSequence.new(color),
+		LightEmission = 0.6,
+		Size = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.6), NumberSequenceKeypoint.new(1, 0) }),
+		Speed = NumberRange.new(speed * 0.5, speed),
+		SpreadAngle = Vector2.new(180, 180),
+		Lifetime = NumberRange.new(0.4, 0.9),
+		Drag = 3,
+		Rate = 0,
+		Parent = p,
+	})
+	e:Emit(count)
+	Debris:AddItem(p, 1.5)
+end
+
+-- A flat expanding ring on the floor (thunder, quake, slams).
+local function ring(pos: Vector3, color: Color3, radius: number)
+	local floorY = Config.ORIGIN.Y + Config.FLOOR_Y + 0.1
+	local r = new("Part", {
+		Anchored = true,
+		CanCollide = false,
+		CanQuery = false,
+		CanTouch = false,
+		Shape = Enum.PartType.Cylinder,
+		Material = Enum.Material.Neon,
+		Color = color,
+		Transparency = 0.2,
+		Size = Vector3.new(0.2, 2, 2),
+		CFrame = CFrame.new(Vector3.new(pos.X, floorY, pos.Z)) * CFrame.Angles(0, 0, math.rad(90)),
+		Parent = workspace,
+	})
+	TweenService:Create(r, TweenInfo.new(0.45, Enum.EasingStyle.Quad), {
+		Size = Vector3.new(0.2, radius * 2, radius * 2),
+		Transparency = 1,
+	}):Play()
+	Debris:AddItem(r, 0.6)
+end
+
+-- A beam from a to b for a moment (freeze ray, magnet).
+local function zap(a: Vector3, b: Vector3, color: Color3)
+	local d = (b - a).Magnitude
+	local beam = new("Part", {
+		Anchored = true,
+		CanCollide = false,
+		CanQuery = false,
+		CanTouch = false,
+		Material = Enum.Material.Neon,
+		Color = color,
+		Size = Vector3.new(0.4, 0.4, d),
+		CFrame = CFrame.lookAt(a:Lerp(b, 0.5), b),
+		Parent = workspace,
+	})
+	TweenService:Create(beam, TweenInfo.new(0.35), { Transparency = 1, Size = Vector3.new(0.05, 0.05, d) }):Play()
+	Debris:AddItem(beam, 0.4)
+end
+
+local function nearMe(pos: Vector3, range: number): boolean
+	local _, root = parts()
+	return root ~= nil and (root.Position - pos).Magnitude < range
+end
+
+Remotes.Announce.OnClientEvent:Connect(function(text: string, color: Color3?, small: boolean?)
+	if onCourt() then
+		announce(text, color, small)
+	end
+end)
+
+Remotes.Feed.OnClientEvent:Connect(function(text: string, color: Color3?)
+	if onCourt() then
+		pushFeed(text, color)
+	end
+end)
+
+local SHOT_POP = {
+	layup = "LAYUP",
+	reverse = "REVERSE LAYUP",
+	stepback = "STEP-BACK",
+	pullup = "PULL-UP",
+	fadeaway = "FADEAWAY",
+}
+
+Remotes.Effect.OnClientEvent:Connect(function(kind: string, pos: Vector3, extra: any)
+	if not onCourt() then
+		return
+	end
+	if kind == "score" then
+		local color = Config.TEAMS[extra] and Config.TEAMS[extra].color or WHITE
+		burst(pos, color, 80, 30)
+		burst(pos, WHITE, 30, 18)
+		if nearMe(pos, 30) then
+			shake(0.4, 0.4)
+		end
+	elseif kind == "slam" then
+		burst(pos, Color3.fromRGB(255, 150, 40), 60, 35)
+		ring(pos, Color3.fromRGB(255, 150, 40), Config.DUNK_SHOCKWAVE)
+		if nearMe(pos, 30) then
+			shake(1.2, 0.5)
+		end
+	elseif kind == "shove" then
+		burst(pos, WHITE, 12, 12)
+	elseif kind == "tackleHit" then
+		burst(pos, Color3.fromRGB(255, 200, 80), 25, 20)
+		if nearMe(pos, 20) then
+			shake(0.6, 0.3)
+		end
+	elseif kind == "fumble" then
+		burst(pos, Color3.fromRGB(255, 120, 40), 15, 10)
+	elseif kind == "tipoff" then
+		burst(pos, WHITE, 20, 10)
+	elseif kind == "release" then
+		local color = if extra == "PERFECT RELEASE"
+			then Color3.fromRGB(80, 255, 120)
+			elseif extra == "GOOD" then GOLD
+			else Color3.fromRGB(255, 90, 90)
+		pop(extra, color)
+	elseif kind == "shotType" then
+		if SHOT_POP[extra] and nearMe(pos, 8) then
+			task.delay(0.35, function()
+				pop(SHOT_POP[extra], WHITE)
+			end)
+		end
+	elseif kind == "blocked" then
+		burst(pos, Color3.fromRGB(180, 160, 255), 14, 14)
+	elseif kind == "abilityReady" then
+		pingSound(1.4)
+		pop(string.upper(tostring(extra)) .. " READY · PRESS G", GOLD)
+	elseif kind == "ability" then
+		local color = if extra == "Legend" then GOLD else ORANGE
+		burst(pos, color, 70, 30)
+		ring(pos, color, if extra == "Quake" then 20 elseif extra == "Ankles" then 15 else 8)
+		if (extra == "Quake" or extra == "Legend") and nearMe(pos, 30) then
+			shake(1.3, 0.6)
+		end
+	elseif kind == "move" then
+		burst(pos, Color3.fromRGB(200, 230, 255), 10, 10)
+		if nearMe(pos, 4) then
+			swoosh()
+		end
+	elseif kind == "ankles" then
+		burst(pos, Color3.fromRGB(120, 220, 255), 30, 16)
+		if nearMe(pos, 30) then
+			shake(0.5, 0.3)
+		end
+	elseif kind == "boxSpawn" then
+		burst(pos, GOLD, 20, 8)
+	elseif kind == "boxOpen" then
+		local item = Items.BY_ID[extra]
+		burst(pos, if item then item.color else GOLD, 35, 18)
+	elseif kind == "gotItem" then
+		local item = Items.BY_ID[extra]
+		if item then
+			pingSound(1.1)
+			pop(string.upper(item.name) .. " · PRESS T", item.color)
+			pushFeed("You got " .. item.name .. ": " .. item.blurb, item.color)
+		end
+	elseif kind == "useItem" then
+		local item = Items.BY_ID[extra]
+		burst(pos, if item then item.color else WHITE, 25, 14)
+	elseif kind == "freeze" then
+		zap(extra, pos, Color3.fromRGB(150, 230, 255))
+		burst(pos, Color3.fromRGB(200, 240, 255), 40, 12)
+	elseif kind == "freezeMiss" then
+		burst(pos, Color3.fromRGB(200, 240, 255), 15, 8)
+	elseif kind == "magnet" then
+		zap(pos, extra, Color3.fromRGB(230, 60, 90))
+	elseif kind == "thunder" then
+		ring(pos, Color3.fromRGB(255, 255, 140), 17)
+		burst(pos, Color3.fromRGB(255, 255, 160), 60, 35)
+		if nearMe(pos, 30) then
+			shake(1.1, 0.4)
+		end
+	elseif kind == "giant" then
+		burst(pos, Color3.fromRGB(80, 230, 120), 50, 20)
+		if nearMe(pos, 25) then
+			shake(0.8, 0.4)
+		end
+	elseif kind == "slip" then
+		burst(pos, Color3.fromRGB(255, 225, 60), 20, 12)
+	end
+end)
+
+--------------------------------------------------------------------------------
+-- Server-driven motion of my own character
+--------------------------------------------------------------------------------
+
+local charging = false
+local chargeStart = 0
+
+Remotes.Knockback.OnClientEvent:Connect(function(velocity: Vector3, stun: number)
+	local char = character()
+	if char then
+		charging = false
+		Motion.knockback(char, velocity, stun)
+		shake(1, 0.35)
+	end
+end)
+
+Remotes.Dunk.OnClientEvent:Connect(function(rim: Vector3, travel: number, hang: number)
+	local char = character()
+	if char then
+		charging = false
+		Motion.dunk(char, rim, travel, hang)
+	end
+end)
+
+Remotes.Burst.OnClientEvent:Connect(function(velocity: Vector3, time: number, turns: number)
+	local char = character()
+	if char then
+		Motion.burst(char, velocity, time, turns)
+	end
+end)
+
+--------------------------------------------------------------------------------
+-- Controls
+--------------------------------------------------------------------------------
+
+local cooldownUntil = { Shove = 0, Tackle = 0, Move = 0 }
+local stamina = 100
+local sprintHeld = false
+
+local function releaseShot()
+	if not charging then
+		return
+	end
+	charging = false
+	meter.Visible = false
+	local charge = (os.clock() - chargeStart) / Config.SHOT_FILL_TIME
+	-- Rise into the shot.
+	local hum = parts()
+	if hum then
+		hum.Jump = true
+	end
+	Remotes.Action:FireServer("Shoot", charge)
+end
+
+local function onShoot(_, inputState: Enum.UserInputState)
+	if inputState == Enum.UserInputState.Begin then
+		if not hasBall() or stunned() then
+			return Enum.ContextActionResult.Pass
+		end
+		local dist = distToMyHoop()
+		if dist and dist <= dunkRange() then
+			-- Close enough: dunk on tap.
+			Remotes.Action:FireServer("Shoot", Config.SWEET_SPOT)
+			return Enum.ContextActionResult.Sink
+		end
+		charging = true
+		chargeStart = os.clock()
+		meter.Visible = true
+		return Enum.ContextActionResult.Sink
+	elseif inputState == Enum.UserInputState.End then
+		if charging then
+			releaseShot()
+			return Enum.ContextActionResult.Sink
+		end
+	end
+	return Enum.ContextActionResult.Pass
+end
+
+local function onPass(_, inputState: Enum.UserInputState)
+	if inputState == Enum.UserInputState.Begin and hasBall() and not stunned() then
+		charging = false
+		meter.Visible = false
+		local look = camera.CFrame.LookVector * FLAT
+		Remotes.Action:FireServer("Pass", if look.Magnitude > 0.01 then look.Unit else flatLook())
+		return Enum.ContextActionResult.Sink
+	end
+	return Enum.ContextActionResult.Pass
+end
+
+local function onShove(_, inputState: Enum.UserInputState)
+	if inputState ~= Enum.UserInputState.Begin then
+		return Enum.ContextActionResult.Pass
+	end
+	if stunned() or os.clock() < cooldownUntil.Shove then
+		return Enum.ContextActionResult.Sink
+	end
+	cooldownUntil.Shove = os.clock() + Config.SHOVE_COOLDOWN
+	Remotes.Action:FireServer("Shove")
+	return Enum.ContextActionResult.Sink
+end
+
+local function onTackle(_, inputState: Enum.UserInputState)
+	if inputState ~= Enum.UserInputState.Begin then
+		return Enum.ContextActionResult.Pass
+	end
+	if stunned() or hasBall() or os.clock() < cooldownUntil.Tackle then
+		return Enum.ContextActionResult.Sink
+	end
+	local char = character()
+	if not char then
+		return Enum.ContextActionResult.Sink
+	end
+	cooldownUntil.Tackle = os.clock() + Config.TACKLE_COOLDOWN
+	local dir = flatLook()
+	Motion.dive(char, dir, Config.TACKLE_SELF_STUN)
+	Remotes.Action:FireServer("Tackle", dir)
+	return Enum.ContextActionResult.Sink
+end
+
+local MOVE_KEYS = {
+	[Enum.KeyCode.Z] = "hesi",
+	[Enum.KeyCode.X] = "stepback",
+	[Enum.KeyCode.C] = "spin",
+	[Enum.KeyCode.DPadLeft] = "hesi",
+	[Enum.KeyCode.DPadDown] = "stepback",
+	[Enum.KeyCode.DPadRight] = "spin",
+}
+local MOVE_NAMES = { HoopsHesi = "hesi", HoopsStepBack = "stepback", HoopsSpin = "spin" }
+local function onMove(actionName: string, inputState: Enum.UserInputState, input: InputObject)
+	if inputState ~= Enum.UserInputState.Begin then
+		return Enum.ContextActionResult.Pass
+	end
+	if not hasBall() or stunned() or os.clock() < cooldownUntil.Move then
+		return Enum.ContextActionResult.Pass
+	end
+	local kind = MOVE_KEYS[input.KeyCode] or MOVE_NAMES[actionName]
+	if not kind then
+		return Enum.ContextActionResult.Pass
+	end
+	charging = false
+	meter.Visible = false
+	cooldownUntil.Move = os.clock() + 0.6 -- the server decides the real cooldown
+	Remotes.Action:FireServer("Move", kind, moveDir())
+	return Enum.ContextActionResult.Sink
+end
+
+local function onAbility(_, inputState: Enum.UserInputState)
+	if inputState == Enum.UserInputState.Begin then
+		if (player:GetAttribute("HoopsAbility") or 0) >= 100 and not stunned() then
+			Remotes.Action:FireServer("Ability")
+		end
+		return Enum.ContextActionResult.Sink
+	end
+	return Enum.ContextActionResult.Pass
+end
+
+local function onItem(_, inputState: Enum.UserInputState)
+	if inputState == Enum.UserInputState.Begin then
+		if player:GetAttribute("HoopsItem") then
+			Remotes.Action:FireServer("Item")
+		end
+		return Enum.ContextActionResult.Sink
+	end
+	return Enum.ContextActionResult.Pass
+end
+
+local function onSprint(_, inputState: Enum.UserInputState)
+	sprintHeld = inputState == Enum.UserInputState.Begin
+	return Enum.ContextActionResult.Pass
+end
+
+local ACTIONS = {
+	"HoopsShoot",
+	"HoopsPass",
+	"HoopsShove",
+	"HoopsTackle",
+	"HoopsSprint",
+	"HoopsHesi",
+	"HoopsStepBack",
+	"HoopsSpin",
+	"HoopsAbility",
+	"HoopsItem",
+}
+
+-- Controls only exist while on the court, so the lobby keeps its clicks and keys.
+local function bindControls()
+	ContextActionService:BindAction(
+		"HoopsShoot",
+		onShoot,
+		true,
+		Enum.UserInputType.MouseButton1,
+		Enum.KeyCode.E,
+		Enum.KeyCode.ButtonR2
+	)
+	ContextActionService:BindAction("HoopsPass", onPass, true, Enum.KeyCode.Q, Enum.KeyCode.ButtonL1)
+	ContextActionService:BindAction("HoopsShove", onShove, true, Enum.KeyCode.F, Enum.KeyCode.ButtonX)
+	ContextActionService:BindAction("HoopsTackle", onTackle, true, Enum.KeyCode.R, Enum.KeyCode.ButtonY)
+	ContextActionService:BindAction("HoopsSprint", onSprint, true, Enum.KeyCode.LeftShift, Enum.KeyCode.ButtonL3)
+	ContextActionService:BindAction("HoopsHesi", onMove, true, Enum.KeyCode.Z, Enum.KeyCode.DPadLeft)
+	ContextActionService:BindAction("HoopsStepBack", onMove, false, Enum.KeyCode.X, Enum.KeyCode.DPadDown)
+	ContextActionService:BindAction("HoopsSpin", onMove, true, Enum.KeyCode.C, Enum.KeyCode.DPadRight)
+	ContextActionService:BindAction("HoopsAbility", onAbility, true, Enum.KeyCode.G, Enum.KeyCode.ButtonB)
+	ContextActionService:BindAction("HoopsItem", onItem, true, Enum.KeyCode.T, Enum.KeyCode.One, Enum.KeyCode.ButtonR1)
+
+	-- Touch buttons (only shown on phones / tablets)
+	local touch = {
+		HoopsShoot = { "SHOOT", UDim2.new(1, -95, 1, -170) },
+		HoopsPass = { "PASS", UDim2.new(1, -165, 1, -130) },
+		HoopsShove = { "SHOVE", UDim2.new(1, -170, 1, -200) },
+		HoopsTackle = { "TACKLE", UDim2.new(1, -100, 1, -240) },
+		HoopsSprint = { "RUN", UDim2.new(1, -230, 1, -165) },
+		HoopsHesi = { "MOVE", UDim2.new(1, -240, 1, -235) },
+		HoopsSpin = { "SPIN", UDim2.new(1, -170, 1, -270) },
+		HoopsAbility = { "ABILITY", UDim2.new(1, -95, 1, -310) },
+		HoopsItem = { "ITEM", UDim2.new(1, -30, 1, -240) },
+	}
+	for name, info in touch do
+		ContextActionService:SetTitle(name, info[1])
+		ContextActionService:SetPosition(name, info[2])
+	end
+end
+
+local function unbindControls()
+	for _, name in ACTIONS do
+		ContextActionService:UnbindAction(name)
+	end
+	charging = false
+	sprintHeld = false
+	meter.Visible = false
+end
+
+--------------------------------------------------------------------------------
+-- Per-frame: HUD, meter, sprint, camera shake, spinning boxes
+--------------------------------------------------------------------------------
+
+local function fmtTime(seconds: number): string
+	seconds = math.max(0, math.floor(seconds))
+	return string.format("%d:%02d", seconds // 60, seconds % 60)
+end
+
+local function statFactor(name: string): number
+	return math.clamp(((player:GetAttribute(name) or 66) - 50) / 49, 0, 1)
+end
+
+local boxSpin = 0
+
+RunService.RenderStepped:Connect(function(dt)
+	if not onCourt() then
+		return
+	end
+	-- Scoreboard
+	redScore.Text = tostring(gameState:GetAttribute("RedScore") or 0)
+	blueScore.Text = tostring(gameState:GetAttribute("BlueScore") or 0)
+	local phase = gameState:GetAttribute("Phase") or ""
+	local timeLeft = gameState:GetAttribute("TimeLeft") or 0
+	if phase == "Waiting" then
+		clock.Text = "--"
+		phaseLabel.Text = "WAITING"
+	elseif phase == "Intermission" then
+		clock.Text = fmtTime(timeLeft)
+		phaseLabel.Text = "SHOOTAROUND"
+	elseif phase == "Playing" then
+		clock.Text = fmtTime(timeLeft)
+		phaseLabel.Text = "FIRST TO " .. Config.WIN_SCORE
+	elseif phase == "Overtime" then
+		clock.Text = fmtTime(timeLeft)
+		phaseLabel.Text = "SUDDEN DEATH"
+	else
+		clock.Text = "FINAL"
+		phaseLabel.Text = "NEXT GAME IN " .. timeLeft
+	end
+
+	local team = myTeam()
+	teamTag.Text = if team then "TEAM " .. string.upper(team) else ""
+	teamTag.TextColor3 = if team then Config.TEAMS[team].color else WHITE
+
+	local b = ball()
+	local holderName = b and b:GetAttribute("HolderName")
+	local holderTeam = b and b:GetAttribute("HolderTeam")
+	if hasBall() then
+		possession.Text = "YOUR BALL"
+		possession.TextColor3 = GOLD
+	elseif holderName then
+		possession.Text = string.upper(holderName)
+		possession.TextColor3 = if holderTeam and Config.TEAMS[holderTeam]
+			then Config.TEAMS[holderTeam].color
+			else WHITE
+	else
+		possession.Text = "LOOSE BALL"
+		possession.TextColor3 = WHITE
+	end
+
+	-- Shot meter
+	if charging then
+		if not hasBall() or stunned() then
+			charging = false
+			meter.Visible = false
+		else
+			local charge = (os.clock() - chargeStart) / Config.SHOT_FILL_TIME
+			fill.Size = UDim2.fromScale(1, math.min(charge / meterMax, 1))
+			tick.Position = UDim2.new(-0.4, 0, 1 - math.min(charge / meterMax, 1), 0)
+			if charge >= Config.OVERCHARGE then
+				releaseShot()
+			end
+		end
+	end
+
+	-- Hint
+	local dist = distToMyHoop()
+	if hasBall() and dist and not charging then
+		if dist <= dunkRange() then
+			hint.Text = "TAP SHOOT TO DUNK"
+		elseif dist <= Config.LAYUP_RANGE then
+			hint.Text = "LAYUP RANGE"
+		elseif dist >= Config.HEAVE_RADIUS then
+			hint.Text = "HALF-COURT HEAVE · 4 PTS"
+		elseif dist >= Config.THREE_RADIUS then
+			hint.Text = "3 PT RANGE"
+		else
+			hint.Text = ""
+		end
+	else
+		hint.Text = ""
+	end
+
+	-- Moves strip: dim what you can't do right now, show cooldowns.
+	local holding = hasBall()
+	for _, c in chips do
+		local usable = c.withBall == nil or c.withBall == holding
+		local left = if c.cd then cooldownUntil[c.cd] - os.clock() else 0
+		c.text.Text = if left > 0 and c.cd ~= "Move" then string.format("%s %.0f", c.base, math.ceil(left)) else c.base
+		c.frame.Visible = usable
+	end
+
+	-- Ability bar
+	local p = persona()
+	local ab = Abilities.forPersona(p and p.position, p and p.hof)
+	local pct = player:GetAttribute("HoopsAbility") or 0
+	local char = character()
+	local activeUntil = char and char:GetAttribute("AbilityUntil") or 0
+	local remaining = activeUntil - now()
+	local title = if p and p.hof then Abilities.legendName(p.name) else string.upper(ab.name)
+	if remaining > 0 then
+		abilityName.Text =
+			string.format("%s · %.0fs", (char and char:GetAttribute("AbilityName")) or title, math.ceil(remaining))
+		abilityPct.Text = "ACTIVE"
+		abilityFill.Size = UDim2.fromScale(
+			math.clamp(remaining / (if p and p.hof then Config.LEGEND_TIME else Config.ABILITY_TIME), 0, 1),
+			1
+		)
+	else
+		abilityName.Text = title
+		abilityPct.Text = string.format("%d%%", pct)
+		abilityFill.Size = UDim2.fromScale(pct / 100, 1)
+	end
+	abilityFill.BackgroundColor3 = ab.color
+	if pct >= 100 and remaining <= 0 then
+		local pulse = 0.5 + 0.5 * math.sin(os.clock() * 8)
+		abilityStroke.Color = ab.color
+		abilityStroke.Thickness = 2 + pulse * 2
+		abilityGradient.Offset = Vector2.new(math.sin(os.clock() * 3) * 0.3, 0)
+	else
+		abilityStroke.Color = LINE
+		abilityStroke.Thickness = 1
+		abilityGradient.Offset = Vector2.zero
+	end
+
+	-- Sprint & stamina, scaled by the rolled card's SPD / STA.
+	local hum = parts()
+	if hum then
+		local spd = statFactor("HoopsSpeedStat")
+		local sta = statFactor("HoopsStaminaStat")
+		local moving = hum.MoveDirection.Magnitude > 0.1
+		local boosted = active("TurboUntil")
+		local sprinting = (sprintHeld or boosted) and moving and (stamina > 1 or boosted)
+		if sprinting and not boosted then
+			stamina = math.max(0, stamina - Config.STAMINA_DRAIN * (1.4 - 0.7 * sta) * dt)
+		elseif not sprinting then
+			stamina = math.min(100, stamina + Config.STAMINA_REGEN * dt)
+		end
+		local walk = Config.WALK_SPEED - 1 + 3 * spd
+		local sprint = Config.SPRINT_SPEED - 2 + 5 * spd
+		local speed = if sprinting then sprint else walk
+		if active("RocketUntil") then
+			speed = 40
+		elseif boosted then
+			speed = math.max(speed, Config.SPRINT_SPEED + 4)
+		end
+		if holding then
+			speed -= Config.CARRY_PENALTY
+		end
+		if active("FrozenUntil") then
+			speed = 0
+			hum.Jump = false
+		end
+		hum.WalkSpeed = speed
+	end
+	staminaFill.Size = UDim2.fromScale(stamina / 100, 1)
+
+	-- Camera shake
+	if hum then
+		if os.clock() < shakeUntil then
+			hum.CameraOffset = Vector3.new(
+				(math.random() - 0.5) * shakePower,
+				(math.random() - 0.5) * shakePower,
+				(math.random() - 0.5) * shakePower
+			)
+		else
+			shakePower = 0
+			hum.CameraOffset = Vector3.zero
+		end
+	end
+
+	-- Mystery boxes spin and bob (local only; the server keeps them still).
+	boxSpin += dt
+	local boxes = workspace:FindFirstChild("IllegalHoopsBoxes")
+	if boxes then
+		for _, box in boxes:GetChildren() do
+			if box.Name == "MysteryBox" and box:IsA("BasePart") then
+				local home = box:GetAttribute("Home")
+				if not home then
+					home = box.Position
+					box:SetAttribute("Home", home)
+				end
+				box.CFrame = CFrame.new(home + Vector3.new(0, math.sin(boxSpin * 2 + home.X) * 0.4, 0))
+					* CFrame.Angles(math.rad(20), boxSpin * 1.5, math.rad(20))
+			end
+		end
+	end
+end)
+
+--------------------------------------------------------------------------------
+-- Lobby entry button, Leave button, entering and leaving the court
+--------------------------------------------------------------------------------
+
+local lobbyGui = new("ScreenGui", {
+	Name = "HoopsIllegalUI",
+	ResetOnSpawn = false,
+	DisplayOrder = 16,
+	ScreenInsets = Enum.ScreenInsets.CoreUISafeInsets,
+	Parent = playerGui,
+})
+
+-- Same frame as the other lobby buttons; LobbyButtons sizes, places and styles it.
+local entry = new("TextButton", {
+	Name = "IllegalHoops",
+	Text = "ILLEGAL HOOPS",
+	Size = UDim2.fromOffset(184, 52),
+	Position = UDim2.new(1, -208, 1, -300),
+	BackgroundColor3 = Color3.fromRGB(9, 14, 22),
+	TextColor3 = WHITE,
+	Font = BOLD,
+	TextSize = 16,
+	BorderSizePixel = 0,
+	Selectable = true,
+	Parent = lobbyGui,
+})
+new("UIStroke", {
+	ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+	Color = ORANGE,
+	Thickness = 2,
+	Parent = entry,
+})
+
+local joinPending = false
+entry.Activated:Connect(function()
+	if joinPending or onCourt() then
+		return
+	end
+	joinPending = true
+	entry.Text = "JOINING…"
+	Remotes.Action:FireServer("Join")
+	task.delay(3, function()
+		joinPending = false
+		entry.Text = "ILLEGAL HOOPS"
+	end)
+end)
+leaveButton.Activated:Connect(function()
+	Remotes.Action:FireServer("Leave")
+end)
+
+local function refreshEntry()
+	local main = playerGui:FindFirstChild("CollegeHoopsUI")
+	entry.Visible = not onCourt()
+		and not playerGui:GetAttribute("HoopsPanel")
+		and not (main and main:GetAttribute("PanelOpen"))
+end
+local function bindMain(object: Instance)
+	if object.Name == "CollegeHoopsUI" then
+		object:GetAttributeChangedSignal("PanelOpen"):Connect(refreshEntry)
+		refreshEntry()
+	end
+end
+playerGui.ChildAdded:Connect(bindMain)
+for _, object in playerGui:GetChildren() do
+	bindMain(object)
+end
+playerGui:GetAttributeChangedSignal("HoopsPanel"):Connect(refreshEntry)
+
+-- Night-time street lighting, only for players on the court.
+local NIGHT = {
+	ClockTime = 20.2,
+	Brightness = 1.2,
+	Ambient = Color3.fromRGB(70, 70, 95),
+	OutdoorAmbient = Color3.fromRGB(85, 85, 115),
+}
+local savedLighting: { [string]: any }? = nil
+local hiddenMain: ScreenGui? = nil
+local mainWasEnabled = true
+
+local function enterCourt()
+	savedLighting = {}
+	for key, value in NIGHT do
+		(savedLighting :: any)[key] = (Lighting :: any)[key];
+		(Lighting :: any)[key] = value
+	end
+	-- Hide the card-game menus while playing.
+	local main = playerGui:FindFirstChild("CollegeHoopsUI")
+	if main and main:IsA("ScreenGui") then
+		hiddenMain = main
+		mainWasEnabled = main.Enabled
+		main.Enabled = false
+	end
+	playerGui:SetAttribute("HoopsPanel", "IllegalHoops")
+	gui.Enabled = true
+	results.Visible = false
+	stamina = 100
+	refreshCard()
+	refreshItem()
+	bindControls()
+	task.delay(Config.WHEEL_SPIN_TIME + 3, function()
+		if onCourt() then
+			pushFeed("Z hesi · X step-back · C spin · G ability · T item", ORANGE)
+		end
+	end)
+end
+
+local function leaveCourt()
+	unbindControls()
+	gui.Enabled = false
+	wheelGui.Enabled = false
+	wheelToken += 1
+	results.Visible = false
+	if savedLighting then
+		for key, value in savedLighting do
+			(Lighting :: any)[key] = value
+		end
+		savedLighting = nil
+	end
+	if hiddenMain and hiddenMain.Parent then
+		hiddenMain.Enabled = mainWasEnabled
+	end
+	hiddenMain = nil
+	if playerGui:GetAttribute("HoopsPanel") == "IllegalHoops" then
+		playerGui:SetAttribute("HoopsPanel", nil)
+	end
+	local hum = parts()
+	if hum then
+		hum.WalkSpeed = 16
+		hum.CameraOffset = Vector3.zero
+	end
+	joinPending = false
+	entry.Text = "ILLEGAL HOOPS"
+	for _, child in feed:GetChildren() do
+		if child:IsA("Frame") then
+			child:Destroy()
+		end
+	end
+end
+
+player:GetAttributeChangedSignal("HoopsTeam"):Connect(function()
+	if onCourt() then
+		if not gui.Enabled then
+			enterCourt()
+		end
+	else
+		leaveCourt()
+	end
+	refreshEntry()
+end)
+if onCourt() then
+	enterCourt()
+end
+refreshEntry()

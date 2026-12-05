@@ -1,0 +1,231 @@
+-- Studio-only test hooks. From the Server command bar:
+--   workspace:SetAttribute("IllegalHoopsDebug", "bots:0")     -- bots per team
+--   workspace:SetAttribute("IllegalHoopsDebug", "give")       -- hand the ball to the first player
+--   workspace:SetAttribute("IllegalHoopsDebug", "shottest")   -- perfect shots from several ranges
+--   workspace:SetAttribute("IllegalHoopsDebug", "dunktest")   -- a bot dunk
+--   workspace:SetAttribute("IllegalHoopsDebug", "join")       -- player 1 joins the court
+--   workspace:SetAttribute("IllegalHoopsDebug", "lineup")     -- give player 1 a sample Best Team
+--   workspace:SetAttribute("IllegalHoopsDebug", "wheelhof")   -- player 1 re-spins and lands a Hall of Famer
+--   workspace:SetAttribute("IllegalHoopsDebug", "wheel")      -- player 1 re-spins the wheel
+--   workspace:SetAttribute("IllegalHoopsDebug", "meter")      -- fill player 1's ability meter
+--   workspace:SetAttribute("IllegalHoopsDebug", "item:Freeze") -- give player 1 an item
+--   workspace:SetAttribute("IllegalHoopsDebug", "box")        -- spawn mystery boxes now
+--   workspace:SetAttribute("IllegalHoopsDebug", "end")        -- end the current game now
+--   workspace:SetAttribute("IllegalHoopsDebug", "wheelstats") -- roll 20000 wheels and print the odds
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+
+local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("IllegalHoops").Config)
+local BallService = require(script.Parent.BallService)
+local BotService = require(script.Parent.BotService)
+local WheelService = require(script.Parent.WheelService)
+local AbilityService = require(script.Parent.AbilityService)
+
+local DebugService = {}
+
+local function testBot(): Model?
+	BotService.setCount("Blue", 0)
+	BotService.setCount("Red", 1)
+	local bot = BotService.list("Red")[1]
+	if bot then
+		bot:SetAttribute("DebugFrozen", true)
+	end
+	return bot
+end
+
+local function placeAndShoot(bot: Model, dist: number, charge: number): boolean
+	local rim = Config.HOOPS[Config.ATTACKS.Red]
+	local root = bot:FindFirstChild("HumanoidRootPart") :: BasePart
+	local hum = bot:FindFirstChildOfClass("Humanoid") :: Humanoid
+	local pos = rim * Vector3.new(1, 0, 1) + Config.towardCenter(rim) * dist + Vector3.new(0, Config.FLOOR_Y + 3, 0)
+	bot:PivotTo(CFrame.lookAt(pos, Vector3.new(rim.X, pos.Y, rim.Z)))
+	hum:MoveTo(pos)
+	root.Anchored = true
+	BallService.debugGive(bot)
+	task.wait(0.2)
+	local scored = false
+	local prev = BallService.onScored
+	BallService.onScored = function(...)
+		scored = true
+		if prev then
+			prev(...)
+		end
+	end
+	root.Anchored = false
+	BallService.shoot(bot, charge)
+	root.Anchored = true
+	local t0 = os.clock()
+	while os.clock() - t0 < 2.5 and not scored do
+		task.wait(0.05)
+	end
+	BallService.onScored = prev
+	root.Anchored = false
+	return scored
+end
+
+local function run(cmd: string)
+	print("[IllegalHoops] " .. cmd)
+	local bots = string.match(cmd, "^bots:(%d+)$")
+	if bots then
+		BotService.override = tonumber(bots)
+		BotService.setCount("Red", tonumber(bots) :: number)
+		BotService.setCount("Blue", tonumber(bots) :: number)
+	elseif cmd == "setup" then
+		-- Player 1 at the top of the key facing their hoop, with the ball.
+		local p = Players:GetPlayers()[1]
+		local team = p and p:GetAttribute("HoopsTeam")
+		if p and p.Character and team then
+			local rim = Config.HOOPS[Config.ATTACKS[team]]
+			local pos = rim * Vector3.new(1, 0, 1)
+				+ Config.towardCenter(rim) * 20
+				+ Vector3.new(0, Config.FLOOR_Y + 3.2, 0)
+			p.Character:PivotTo(CFrame.lookAt(pos, Vector3.new(rim.X, pos.Y, rim.Z)))
+			task.wait(0.3)
+			BallService.debugGive(p.Character)
+		end
+	elseif cmd == "join" then
+		local p = Players:GetPlayers()[1]
+		if p then
+			require(script.Parent.MatchService).join(p)
+		end
+	elseif cmd == "lineup" then
+		local p = Players:GetPlayers()[1]
+		if p then
+			p:SetAttribute(
+				"IllegalHoopsTestLineup",
+				game:GetService("HttpService"):JSONEncode({
+					{ id = "t1", name = "Test Guard", position = "PG", overall = 99 },
+					{ id = "t2", name = "Test Wing", position = "SF", overall = 88 },
+					{ id = "t3", name = "Test Big", position = "C", overall = 75 },
+				})
+			)
+		end
+	elseif cmd == "give" then
+		local p = Players:GetPlayers()[1]
+		if p and p.Character then
+			BallService.debugGive(p.Character)
+		end
+	elseif cmd == "shottest" then
+		local bot = testBot()
+		if not bot then
+			warn("[IllegalHoops] no test bot")
+			return
+		end
+		local made, total = 0, 0
+		for _, dist in { 12, 16, 20, 25, 30, 38 } do
+			for _ = 1, 3 do
+				local ok = placeAndShoot(bot, dist, Config.SWEET_SPOT)
+				total += 1
+				made += if ok then 1 else 0
+				print(
+					string.format(
+						"[IllegalHoops] perfect shot from %d studs: %s",
+						dist,
+						if ok then "MADE" else "missed"
+					)
+				)
+			end
+		end
+		print(string.format("[IllegalHoops] shottest %d/%d perfect shots made", made, total))
+		local bad = 0
+		for _ = 1, 6 do
+			bad += if placeAndShoot(bot, 20, 0.2) then 1 else 0
+		end
+		print(string.format("[IllegalHoops] badly timed shots made: %d/6", bad))
+	elseif cmd == "dunktest" then
+		local bot = testBot()
+		if bot then
+			print("[IllegalHoops] dunk: " .. (if placeAndShoot(bot, 6, Config.SWEET_SPOT) then "SCORED" else "failed"))
+		end
+	elseif cmd == "wheel" or cmd == "wheelhof" then
+		local p = Players:GetPlayers()[1]
+		if p and p:GetAttribute("HoopsTeam") then
+			WheelService.forceHof = cmd == "wheelhof"
+			WheelService.spin(p)
+		end
+	elseif cmd == "meter" then
+		local p = Players:GetPlayers()[1]
+		if p and p.Character then
+			AbilityService.add(p.Character, 100)
+		end
+	elseif string.sub(cmd, 1, 5) == "item:" then
+		local p = Players:GetPlayers()[1]
+		if p then
+			p:SetAttribute("HoopsItem", string.sub(cmd, 6))
+		end
+	elseif cmd == "box" then
+		DebugService.spawnBoxes()
+	elseif cmd == "end" then
+		DebugService.endGame()
+	elseif cmd == "wheelstats" then
+		local hofWins, hofSlots, zero, two = 0, 0, 0, 0
+		local n = 20000
+		for _ = 1, n do
+			local slots, win = WheelService.roll()
+			local count = 0
+			for _, card in slots do
+				if card.rarity == "HOF" then
+					count += 1
+				end
+			end
+			hofSlots += count
+			zero += if count == 0 then 1 else 0
+			two += if count == 2 then 1 else 0
+			hofWins += if slots[win].rarity == "HOF" then 1 else 0
+		end
+		print(
+			string.format(
+				"[IllegalHoops] wheelstats: HOF won %.2f%%, avg HOF slices %.2f, 0 slices %.1f%%, 2 slices %.1f%%",
+				hofWins / n * 100,
+				hofSlots / n,
+				zero / n * 100,
+				two / n * 100
+			)
+		)
+	end
+end
+
+-- Filled in by init.server (avoids requiring MatchService / ItemService here).
+DebugService.spawnBoxes = function() end
+DebugService.endGame = function() end
+
+-- Studio: if a DebugAutoplay module exists, run its commands once someone joins the court.
+local function autoplay()
+	local module = script.Parent:FindFirstChild("DebugAutoplay")
+	if not module then
+		return
+	end
+	local ok, steps = pcall(require, module)
+	if not ok or typeof(steps) ~= "table" then
+		return
+	end
+	task.spawn(function()
+		repeat
+			task.wait(1)
+			local p = Players:GetPlayers()[1]
+		until p and p:GetAttribute("HoopsTeam")
+		for _, step in steps do
+			task.wait(step.after or 1)
+			run(step.cmd)
+		end
+	end)
+end
+
+function DebugService.init()
+	if RunService:IsStudio() then
+		autoplay()
+	end
+	if not RunService:IsStudio() then
+		return
+	end
+	workspace:SetAttribute("IllegalHoopsDebug", "")
+	workspace:GetAttributeChangedSignal("IllegalHoopsDebug"):Connect(function()
+		local cmd = workspace:GetAttribute("IllegalHoopsDebug")
+		if typeof(cmd) == "string" and cmd ~= "" then
+			task.spawn(run, cmd)
+		end
+	end)
+end
+
+return DebugService

@@ -360,3 +360,57 @@ Validation: 27 test files passed; the existing player database test still requir
 An HOF or non-college result cannot replace a player already selected at its position. The server returns FILLED before granting ownership, gold or consuming the pending pick. The rare result displays POSITION TAKEN and is disabled. Roll stays disabled while a pick is pending, matching the server's CHOOSE_FIRST check; selecting a normal candidate in an open position lets the player continue. Rare results at open positions remain selectable. Reroll and Refresh retain their existing behavior. Tests cover both rare kinds, repeated rejected picks, serialized reload, unchanged ownership and squad, Roll rejection before normal selection and success afterward, and rare acceptance in an open position. The full suite has 28 passing files and the existing Studio-dependent player database failure. Canonical Studio synchronization and saving remain pending.
 
 Codeninjaexpert111's HOF and non-college wheels now both have **100% hit probability**, overriding the previous 50×-derived 6.25%/6.5% hit rates only for authenticated user ID 1123697419. The server passes Player.UserId directly to the rare draw; no client parameter selects the override. Creator wheel labels show 100%, while other accounts keep their luck-based odds and global test flags remain disabled. Shop eligibility and occupied-position restrictions still apply, and an empty eligible pool cannot produce a card. Creator, rare-wheel and occupied-position tests pass, including exhaustive identity-scoped ticket checks. Source is updated; canonical local Studio sync/save remains pending.
+
+## Illegal Hoops (street-basketball side mode)
+
+The **ILLEGAL HOOPS** lobby button (above Quests) takes you to a night-time street
+court built far from the lobby, at `ORIGIN` in `src/shared/IllegalHoops/Config.luau`.
+The court is 130 x 74 studs with an oak-plank floor, a stacked oak-log fence, log
+bleachers, pines and lanterns. **LEAVE COURT** puts you back where you were, and the
+card menus and lobby buttons come back. While you're on the court they're hidden and
+the lighting turns to night.
+
+**Join wheel.** Every time you join, you spin a wheel of 8 college cards that decides
+who you play as. Usually one slice (sometimes none or two) is a Hall of Famer at 2.5%
+each, and every 5th spin in a session is a Lucky Spin with one extra HOF slice. Landing one adds that HOF card to your Build a College Basketball Squad
+collection (owned and claimed in the Shop), through the server-only
+`IllegalHoopsRewards` BindableFunction that `ShopServer` creates. The card's
+SHO/DRB/DEF/SPD/STA ratings, with its rarity multiplier, change how you play: shot
+accuracy, move cooldowns and ankle breaks, shove strength, speed, and stamina drain.
+
+**Controls.** Hold and release Click/E to shoot; tap it near the rim to dunk. Q passes,
+F shoves, R is a flying tackle and Shift sprints. With the ball: Z hesi, X step-back,
+C spin. G fires your signature ability and T (or 1) uses your item.
+
+**Shots.** The server names each shot from where you are and what you just did: dunk,
+layup, reverse layup, step-back, pull-up, fadeaway or jumper. Shots are worth 2 inside
+the arc, 3 outside it and 4 from behind half court. Three buckets in a row sets you
+**on fire** (more accurate) until the other team scores. First to 21, or the most
+points after 5 minutes, wins; a tie goes to sudden death.
+
+**Signature ability.** A meter fills from buckets, hits, steals and time. At 100%,
+press G. Each position has its own ability: PG Ankle Breaker, SG Heat Check, SF Turbo,
+PF Bulldozer, C Earthquake. A Hall of Famer gets 18 seconds of Legend Mode instead:
+no shoves or tackles land, anyone in the way goes flying, every shot is a perfect
+release and dunks start from much farther out.
+
+**Mystery boxes.** Up to four "?" boxes float around the court. Run through one to get
+an item: Rocket Sneakers, Freeze Ray, Banana Peel, Ball Magnet, Bubble Shield, Thunder
+Clap or Giant Mode. A team that's behind rolls the comeback items more often.
+
+**Rewards.** At the end of each game, a results screen shows the box score and MVP, and
+pays cash into your College Hoops wallet: $1,500 for playing, $400 a point, $8,000 for
+a win and $4,000 for MVP.
+
+Bots fill each side up to 4 players, and a joining player takes a bot's spot. A team's
+bots are the saved Best Team of its first human: `ShopServer` publishes that lineup as
+the `BestTeamLineup` player attribute. Bots use their card names and ratings, grab
+boxes, use items, dribble moves and abilities, and a higher OVR plays better. Teams
+without a Best Team get street-baller bots.
+
+Code: `src/ServerScriptService/IllegalHoops/` (server: match, ball, combat, moves,
+abilities, items, wheel, bots), `src/shared/IllegalHoops/` (config, remotes, motion,
+items, abilities) and `src/StarterPlayer/StarterPlayerScripts/IllegalHoops.client.luau`
+(lobby button, HUD, wheel, results, controls). Studio-only test hooks are listed at the
+top of `IllegalHoops/DebugService.luau`, for example
+`workspace:SetAttribute("IllegalHoopsDebug", "wheelhof")`.

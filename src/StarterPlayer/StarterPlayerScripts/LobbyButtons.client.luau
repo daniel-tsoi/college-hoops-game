@@ -1,6 +1,6 @@
 -- Larger lobby controls share one responsive layout; Daily remains compact.
 local playerGui=game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")
-local rows={Shop={0,0},Quests={1,0},Collection={0,1},GoldCards={1,1},BestTeam={0,2},Leaderboard={1,2}}
+local rows={Shop={0,0},Quests={1,0},Collection={0,1},GoldCards={1,1},BestTeam={0,2},Leaderboard={1,2},IllegalHoops={1,-1}}
 local tracked=setmetatable({},{__mode="k"})
 -- The lobby cash label rides above the top-left button. It used to be pinned at
 -- a fixed offset in ShopUI while the buttons moved with the viewport, so the two
@@ -59,6 +59,26 @@ local function attach(button)
   end
   updating=false
  end
+ if row then
+  -- Solid team-coloured faces instead of dark boxes with thin outlines: the face
+  -- is the button's own accent (its border colour) darkened, so each keeps its
+  -- identity -- gold Shop, red Quests, blue Collection, orange Illegal Hoops.
+  local function face()
+   local stroke=button:FindFirstChildOfClass("UIStroke")
+   if not stroke then return end
+   button.BackgroundColor3=stroke.Color:Lerp(Color3.fromRGB(12,12,16),.5)
+   stroke.Thickness=3
+  end
+  local function watch(child)
+   if child:IsA("UIStroke") then child:GetPropertyChangedSignal("Color"):Connect(face);face() end
+  end
+  button.ChildAdded:Connect(watch)
+  for _,child in ipairs(button:GetChildren()) do watch(child) end
+  if not button:FindFirstChildOfClass("UICorner") then
+   local round=Instance.new("UICorner");round.CornerRadius=UDim.new(0,10);round.Parent=button
+  end
+  button.Font=Enum.Font.GothamBlack
+end
  if row then
   -- The floor sits below the smallest MaxTextSize fit() can set, so the
   -- constraint can never end up with a minimum above its maximum.

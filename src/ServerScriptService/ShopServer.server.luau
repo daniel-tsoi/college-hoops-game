@@ -63,6 +63,12 @@ local function publish(player)
 	local team = BestTeam.select(profile)
 	player:SetAttribute("BestTeamOverall", team.overall)
 	player:SetAttribute("BestTeamCount", #team.players)
+	-- Illegal Hoops turns this lineup into the player's bot teammates.
+	local lineup = {}
+	for _, card in ipairs(team.players) do
+		table.insert(lineup, { id = card.id, name = card.name, position = card.position, overall = card.overall })
+	end
+	player:SetAttribute("BestTeamLineup", #lineup > 0 and HttpService:JSONEncode(lineup) or nil)
 	local equipped = profile.equippedCardId
 	player:SetAttribute("EquippedCardGold", equipped ~= nil and profile.owned[equipped] == true and profile.goldOwned[equipped] == true)
 	player:SetAttribute("EquippedCardId", equipped and profile.owned[equipped] == true and rosterById[equipped] and equipped or nil)
@@ -399,6 +405,41 @@ task.spawn(function()
 		end
 	end
 end)
+-- Illegal Hoops pays out into this profile: HOF cards won on its join wheel and
+-- cash earned on the court. Server-only (a BindableFunction), so clients can't call it.
+local illegalRewards = Instance.new("BindableFunction")
+illegalRewards.Name = "IllegalHoopsRewards"
+illegalRewards.OnInvoke = function(player, kind, value)
+	if typeof(player) ~= "Instance" or not player:IsA("Player") or player.Parent ~= Players then return "NO_PLAYER" end
+	local waited = 0
+	while busy[player] and waited < 5 do task.wait(0.1); waited += 0.1 end
+	if busy[player] then return "BUSY" end
+	busy[player] = true
+	local ok, code = pcall(function()
+		if not profiles[player] then load(player) end
+		return commit(player, function(profile)
+			local updated = table.clone(profile)
+			if kind == "HOF" and type(value) == "string" and rosterById[value] and rosterById[value].rarity == "HOF" then
+				updated.owned = table.clone(profile.owned or {})
+				updated.shopUnlocked = table.clone(profile.shopUnlocked or {})
+				if not updated.owned[value] then updated.sessionUnlocks = (profile.sessionUnlocks or 0) + 1 end
+				updated.owned[value] = true
+				updated.shopUnlocked[value] = true
+				return updated, "HOF_GRANTED"
+			elseif kind == "Cash" and type(value) == "number" and value == value then
+				local cash = math.clamp(math.floor(value), 0, 50000)
+				updated.balance = (profile.balance or 0) + cash
+				updated.sessionCash = (profile.sessionCash or 0) + cash
+				return updated, "CASH_GRANTED"
+			end
+			return profile, "INVALID"
+		end)
+	end)
+	busy[player] = nil
+	if not ok then warn("[IllegalHoopsRewards] " .. tostring(code)) return "UNAVAILABLE" end
+	return code
+end
+illegalRewards.Parent = script.Parent
 local function flush(player)
 	while busy[player] do task.wait(0.05) end
 	busy[player] = true

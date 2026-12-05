@@ -3,7 +3,7 @@ local Motion = require(script.Parent:WaitForChild("CardMotion"))
 local entries = {
  HoopsShopUI = {Shop=true}, HoopsCollectionUI = {Collection=true,GoldCards=true},
  HoopsBestTeamUI = {BestTeam=true}, HoopsQuestsUI = {Quests=true},
- HoopsLeaderboardUI = {Leaderboard=true},
+ HoopsLeaderboardUI = {Leaderboard=true}, HoopsIllegalUI = {IllegalHoops=true},
 }
 local function attach(object)
  if not object:IsA("GuiButton") then return end
