@@ -18,6 +18,7 @@
 --   workspace:SetAttribute("IllegalHoopsDebug", "fxall")      -- player 1 owns every score effect (not saved)
 --   workspace:SetAttribute("IllegalHoopsDebug", "fx:Galaxy")  -- equip a score effect on player 1
 --   workspace:SetAttribute("IllegalHoopsDebug", "fxshow:Galaxy") -- replay a score effect at player 1's rim
+--   workspace:SetAttribute("IllegalHoopsDebug", "inboundtest") -- inbound taker, shove-the-inbounder and a 1/2/3 pass
 --   workspace:SetAttribute("IllegalHoopsDebug", "leave")      -- player 1 leaves their court
 --   workspace:SetAttribute("IllegalHoopsDebug", "defensetest") -- scripted steals + blocks vs a bot, prints the rates
 --   workspace:SetAttribute("IllegalHoopsDebug", "steal")      -- player 1 tries a steal / "block" a block
@@ -210,6 +211,49 @@ local function run(cmd: string)
 		local p = Players:GetPlayers()[1]
 		if p then
 			require(script.Parent.MatchService).leave(p)
+		end
+	elseif cmd == "inboundtest" then
+		-- Player 1's team inbounds: who takes it, can an opponent shove them, does a 1/2/3 pass land.
+		local p = Players:GetPlayers()[1]
+		local char = p and p.Character
+		local team = p and p:GetAttribute("HoopsTeam")
+		if not (char and team) then
+			return
+		end
+		local court = p1Court()
+		BallService.inbound(court, team)
+		task.wait(0.6)
+		local holder = BallService.getHolder(court)
+		print(
+			"[IllegalHoops] inbound taker:",
+			holder and holder.Name,
+			"inbounding:",
+			holder and holder:GetAttribute("Inbounding")
+		)
+		local Characters = require(script.Parent.Characters)
+		local CombatService = require(script.Parent.CombatService)
+		local mate, foe
+		for _, m in Characters.list(court) do
+			if m ~= char then
+				if Characters.teamOf(m) == team then
+					mate = mate or m
+				else
+					foe = foe or m
+				end
+			end
+		end
+		local root = Characters.root(char)
+		if foe and root then
+			local at = root.Position + root.CFrame.LookVector * 3
+			foe:PivotTo(CFrame.lookAt(at, root.Position))
+			task.wait(0.2)
+			print("[IllegalHoops] shove inbounder:", CombatService.shove(foe), "still holding:", BallService.has(char))
+		end
+		if mate then
+			BallService.pass(char, nil, mate)
+			task.wait(1.5)
+			local h = BallService.getHolder(court)
+			print("[IllegalHoops] pass to", mate.Name, "-> holder:", h and h.Name)
 		end
 	elseif cmd == "fxall" then
 		local p = Players:GetPlayers()[1]

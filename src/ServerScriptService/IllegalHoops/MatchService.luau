@@ -163,6 +163,15 @@ local function joinMain(player: Player, team: string?)
 	enter(player, c, pick :: string)
 end
 
+-- The College Hoops lobby spawn pad.
+local function lobbySpawn(): CFrame?
+	local spawn = workspace:FindFirstChildWhichIsA("SpawnLocation", true)
+	if spawn and not spawn:IsDescendantOf(workspace:FindFirstChild("IllegalHoopsPark") or game) then
+		return spawn.CFrame + Vector3.new(0, spawn.Size.Y / 2 + 1, 0)
+	end
+	return nil
+end
+
 -- where: CFrame to drop them at (losers walk off to the pads).
 local function leave(player: Player, where: CFrame?)
 	if not player:GetAttribute("HoopsTeam") then
@@ -191,7 +200,9 @@ local function leave(player: Player, where: CFrame?)
 		if hum and hum.Health > 0 then
 			hum:ChangeState(Enum.HumanoidStateType.GettingUp)
 		end
-		local back = where or returnTo[player]
+		-- Leaving on purpose puts you back on the lobby spawn; losers rotating off
+		-- a queue court get `where` (beside the pads).
+		local back = where or lobbySpawn() or returnTo[player]
 		if back then
 			char:PivotTo(back + Vector3.new(0, 3, 0))
 		else

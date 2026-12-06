@@ -344,6 +344,18 @@ local function nearestTo(list: { Model }, pos: Vector3): Model?
 	return best
 end
 
+-- Who takes a restart: a real player on that team gets the ball first (nearest
+-- one), bots only when there's no human.
+local function takerFor(list: { Model }, pos: Vector3): Model?
+	local humans = {}
+	for _, m in list do
+		if Characters.playerOf(m) then
+			table.insert(humans, m)
+		end
+	end
+	return nearestTo(humans, pos) or nearestTo(list, pos)
+end
+
 local function face(model: Model, pos: Vector3, lookAt: Vector3)
 	local p = pos + Vector3.new(0, 3, 0)
 	model:PivotTo(CFrame.lookAt(p, Vector3.new(lookAt.X, p.Y, lookAt.Z)))
@@ -382,7 +394,7 @@ function BallService.inbound(court: string, team: string, at: Vector3?)
 	local inward = (c.origin - spot) * FLAT
 	local inside = spot + (if inward.Magnitude > 0.01 then inward.Unit else Vector3.xAxis) * 5
 	local mates = teamOn(court, team)
-	local who = nearestTo(mates, spot)
+	local who = takerFor(mates, spot)
 	if not who then
 		-- Nobody to inbound: the ball waits, dead still, just inside the baseline.
 		s.frozen = false
@@ -442,7 +454,7 @@ function BallService.check(court: string, team: string)
 	s.needsClear = nil
 	local spot = Courts.checkSpot(c)
 	local rim = c.hoops.Main or c.hoops.East
-	local who = nearestTo(teamOn(court, team), spot)
+	local who = takerFor(teamOn(court, team), spot)
 	s.possession = team
 	s.lastTouch = team
 	if not who then
@@ -659,12 +671,16 @@ function BallService.shoot(model: Model, charge: number)
 		else math.clamp(1 - (off - Config.PERFECT_WINDOW) / Config.SHOT_WINDOW, 0, 1)
 
 	-- Contest: anyone close; a defender in guard stance counts double.
+	-- Contest: a hand up nearby throws the shot off a little; a defender in
+	-- guard stance between you and the rim throws it off a bit more.
 	local contested = 0
 	for _, d in Characters.enemiesNear(team, root.Position, 6, s.court.id) do
-		contested += if d:GetAttribute("Guarding") then 2 else 1
+		local droot = Characters.root(d)
+		local inFront = droot ~= nil and ((droot.Position - root.Position) * FLAT).Unit:Dot(toward) > 0.3
+		contested += if d:GetAttribute("Guarding") and inFront then 1.1 elseif inFront then 0.6 else 0.3
 	end
 	if kind == "stepback" or kind == "fadeaway" then
-		contested = math.max(0, contested - 1) -- created space
+		contested = math.max(0, contested - 0.6) -- created space
 	end
 
 	local err = (1 - quality) * 5 + math.max(0, dist - 20) * 0.06 + contested * 1.0
@@ -722,7 +738,8 @@ function BallService.shoot(model: Model, charge: number)
 end
 
 -- dir: the direction the passer is looking (flattened). Leads the best teammate in that direction.
-function BallService.pass(model: Model, dir: Vector3?)
+-- to: pass straight to this teammate (the 1/2/3 keys), wherever they are.
+function BallService.pass(model: Model, dir: Vector3?, to: Model?)
 	local s = stateOf(model)
 	if not s or not canAct(s, model) then
 		return
@@ -732,12 +749,18 @@ function BallService.pass(model: Model, dir: Vector3?)
 	if not root or not team then
 		return
 	end
+	local best: BasePart? = nil
+	if to and to ~= model and Characters.teamOf(to) == team and Characters.courtOf(to) == s.court.id then
+		best = Characters.root(to)
+		if best then
+			dir = best.Position - root.Position
+		end
+	end
 	local look = (dir or root.CFrame.LookVector) * FLAT
 	look = if look.Magnitude > 0.01 then look.Unit else root.CFrame.LookVector
 
-	local best: BasePart? = nil
-	local bestScore = -math.huge
-	for _, mate in Characters.list(s.court.id) do
+	local bestScore = if best then math.huge else -math.huge
+	for _, mate in (if best then {} else Characters.list(s.court.id)) do
 		local mroot = Characters.root(mate)
 		if mate ~= model and mroot and Characters.teamOf(mate) == team then
 			local offset = (mroot.Position - root.Position) * FLAT

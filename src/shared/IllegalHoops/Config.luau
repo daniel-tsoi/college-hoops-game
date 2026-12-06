@@ -15,11 +15,12 @@ local Config = {
 	PICKUP_RANGE = 4.5,
 
 	-- Shooting meter: hold shoot, release near the sweet spot
-	SHOT_FILL_TIME = 0.9, -- seconds for the meter to reach 1.0
-	SWEET_SPOT = 0.85,
-	PERFECT_WINDOW = 0.07,
-	SHOT_WINDOW = 0.5, -- quality falls to 0 this far outside the perfect window
-	OVERCHARGE = 1.35, -- meter auto-releases here
+	-- The meter fills bottom to top; the perfect zone is the thin green band at the very top.
+	SHOT_FILL_TIME = 0.8, -- seconds for the meter to reach the top (1.0)
+	SWEET_SPOT = 0.965,
+	PERFECT_WINDOW = 0.035,
+	SHOT_WINDOW = 0.38, -- quality falls to 0 this far outside the perfect window
+	OVERCHARGE = 1.08, -- holding past the top: the shot goes off on its own, late
 
 	-- Dunk
 	DUNK_TRAVEL = 0.5,

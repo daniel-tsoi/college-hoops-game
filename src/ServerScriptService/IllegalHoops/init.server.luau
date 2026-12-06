@@ -52,6 +52,11 @@ Remotes.Action.OnServerEvent:Connect(function(player: Player, action: unknown, a
 		BallService.shoot(model, if typeof(arg) == "number" and arg == arg then arg else 0)
 	elseif action == "Pass" then
 		BallService.pass(model, if typeof(arg) == "Vector3" then arg else nil)
+	elseif action == "PassTo" then
+		-- 1/2/3: pass to that teammate (the server checks they're on your team).
+		if typeof(arg) == "Instance" and arg:IsA("Model") then
+			BallService.pass(model, nil, arg)
+		end
 	elseif action == "Steal" then
 		BallService.steal(model)
 	elseif action == "Block" then

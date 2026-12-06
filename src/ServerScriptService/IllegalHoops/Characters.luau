@@ -157,6 +157,9 @@ function Characters.isImmune(model: Model): boolean
 		or Characters.active(model, "BubbleUntil")
 		or Characters.active(model, "GiantUntil")
 		or Characters.active(model, "SpinUntil")
+		-- Inbounders and players checking the ball are off limits.
+		or model:GetAttribute("Inbounding") == true
+		or Characters.active(model, "CheckUntil")
 end
 
 function Characters.hit(attacker: Model?, victim: Model, kind: string)

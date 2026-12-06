@@ -658,8 +658,8 @@ local popLabel = label({
 local popStroke = textStroke(popLabel, 2)
 
 local meter = new("Frame", {
-	Size = UDim2.fromOffset(16, 140),
-	Position = UDim2.new(0.5, 70, 0.5, -90),
+	Size = UDim2.fromOffset(18, 170),
+	Position = UDim2.new(0.5, 70, 0.5, -105),
 	BackgroundColor3 = INK,
 	BackgroundTransparency = 0.1,
 	BorderSizePixel = 0,
@@ -668,13 +668,16 @@ local meter = new("Frame", {
 })
 corner(meter, 4)
 outline(meter, 2, WHITE, 0.6)
-local meterMax = Config.OVERCHARGE
+-- The top of the meter is a full charge (1.0); the perfect band sits right under it.
+local meterMax = 1
 local function band(center: number, half: number, color: Color3, z: number)
+	local top = math.min(center + half, meterMax)
+	local bottom = math.max(center - half, 0)
 	new("Frame", {
 		BorderSizePixel = 0,
 		BackgroundColor3 = color,
-		Size = UDim2.new(1, 0, half * 2 / meterMax, 0),
-		Position = UDim2.new(0, 0, 1 - (center + half) / meterMax, 0),
+		Size = UDim2.new(1, 0, (top - bottom) / meterMax, 0),
+		Position = UDim2.new(0, 0, 1 - top / meterMax, 0),
 		ZIndex = z,
 		Parent = meter,
 	})
@@ -922,15 +925,16 @@ local function chip(key: string, text: string, withBall: boolean?, cd: string?):
 	table.insert(chips, c)
 	return c
 end
-chip("LMB", "SHOOT", true)
+chip("E", "SHOOT", true)
 chip("Q", "PASS", true)
+chip("1-3", "PASS TO", true)
 chip("Z", "HESI", true, "Move")
 chip("X", "STEP-BACK", true, "Move")
 chip("C", "SPIN", true, "Move")
 chip("LMB", "STEAL", false, "Steal")
-chip("E", "BLOCK", false, "Block")
-chip("Q", "GUARD", false)
-chip("F", "SHOVE", nil, "Shove")
+chip("SPACE", "BLOCK", false, "Block")
+chip("F", "GUARD", false)
+chip("V", "SHOVE", nil, "Shove")
 chip("R", "TACKLE", false, "Tackle")
 chip("TAB", "STATS", nil)
 
@@ -2062,7 +2066,6 @@ local function setGuard(on: boolean)
 end
 
 local BLOCK_KEYS = {
-	[Enum.KeyCode.E] = true,
 	[Enum.KeyCode.ButtonR2] = true,
 }
 
@@ -2084,7 +2087,7 @@ end
 local function onShoot(actionName: string, inputState: Enum.UserInputState, input: InputObject?)
 	if inputState == Enum.UserInputState.Begin then
 		if not hasBall() then
-			-- No ball: LMB steals, E / R2 blocks (touch: the button decides).
+			-- No ball: LMB / E steal, R2 blocks (Space blocks too; touch: the button decides).
 			local key = input and input.KeyCode
 			if actionName == "HoopsBlock" or (key and BLOCK_KEYS[key]) then
 				defend("Block")
@@ -2163,6 +2166,136 @@ local function onTackle(_, inputState: Enum.UserInputState)
 	Motion.dive(char, dir, Config.TACKLE_SELF_STUN)
 	Remotes.Action:FireServer("Tackle", dir)
 	return Enum.ContextActionResult.Sink
+end
+
+-- Space: jump to block when you don't have the ball (a normal jump when you do).
+local function onBlock(_, inputState: Enum.UserInputState)
+	if inputState == Enum.UserInputState.Begin and not hasBall() and not stunned() then
+		defend("Block")
+		return Enum.ContextActionResult.Sink
+	end
+	return Enum.ContextActionResult.Pass
+end
+
+-- F: hold for guard stance.
+local function onGuard(_, inputState: Enum.UserInputState)
+	if hasBall() then
+		setGuard(false)
+		return Enum.ContextActionResult.Pass
+	end
+	if inputState == Enum.UserInputState.Begin then
+		setGuard(true)
+	elseif inputState == Enum.UserInputState.End or inputState == Enum.UserInputState.Cancel then
+		setGuard(false)
+	end
+	return Enum.ContextActionResult.Sink
+end
+
+-- 1 / 2 / 3: pass straight to that teammate (numbers float over their heads).
+local teammateOrder: () -> { Model }
+local onPassTo: (string, Enum.UserInputState, InputObject?) -> any
+do
+	local PASS_KEYS = {
+		[Enum.KeyCode.One] = 1,
+		[Enum.KeyCode.Two] = 2,
+		[Enum.KeyCode.Three] = 3,
+		[Enum.KeyCode.KeypadOne] = 1,
+		[Enum.KeyCode.KeypadTwo] = 2,
+		[Enum.KeyCode.KeypadThree] = 3,
+	}
+	local function byName(a: Model, b: Model): boolean
+		return a.Name < b.Name
+	end
+	-- Humans first, then bots, each by name, so the numbers don't jump around.
+	teammateOrder = function(): { Model }
+		local me = character()
+		local team, court = myTeam(), myCourtId()
+		local humans, bots = {}, {}
+		if not team then
+			return humans
+		end
+		for _, p in Players:GetPlayers() do
+			local c = p.Character
+			if c and c ~= me and p:GetAttribute("HoopsTeam") == team and p:GetAttribute("HoopsCourt") == court then
+				table.insert(humans, c)
+			end
+		end
+		local folder = workspace:FindFirstChild("IllegalHoopsBots")
+		if folder then
+			for _, m in folder:GetChildren() do
+				if m:IsA("Model") and m:GetAttribute("Team") == team and m:GetAttribute("Court") == court then
+					table.insert(bots, m)
+				end
+			end
+		end
+		table.sort(humans, byName)
+		table.sort(bots, byName)
+		for _, m in bots do
+			table.insert(humans, m)
+		end
+		return humans
+	end
+	onPassTo = function(_, inputState: Enum.UserInputState, input: InputObject?)
+		if inputState ~= Enum.UserInputState.Begin then
+			return Enum.ContextActionResult.Pass
+		end
+		local i = input and PASS_KEYS[input.KeyCode]
+		if not i or not hasBall() or stunned() then
+			return Enum.ContextActionResult.Pass
+		end
+		local target = teammateOrder()[i]
+		if target then
+			charging = false
+			meter.Visible = false
+			Remotes.Action:FireServer("PassTo", target)
+		end
+		return Enum.ContextActionResult.Sink
+	end
+
+	-- Number tags over teammates' heads.
+	local tags: { BillboardGui } = {}
+	local playerGui = player:WaitForChild("PlayerGui")
+	for i = 1, 3 do
+		local b = Instance.new("BillboardGui")
+		b.Name = "HoopsPassTag" .. i
+		b.Size = UDim2.fromOffset(30, 30)
+		b.StudsOffset = Vector3.new(0, 3.4, 0)
+		b.AlwaysOnTop = true
+		b.ResetOnSpawn = false
+		b.Enabled = false
+		local t = new("TextLabel", {
+			Size = UDim2.fromScale(1, 1),
+			BackgroundColor3 = GOLD,
+			Text = tostring(i),
+			TextScaled = true,
+			Font = DISPLAY,
+			TextColor3 = INK,
+			Parent = b,
+		})
+		corner(t, 15)
+		new("UIStroke", { Color = INK, Thickness = 2, ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Parent = t })
+		b.Parent = playerGui
+		tags[i] = b
+	end
+	task.spawn(function()
+		while true do
+			task.wait(0.2)
+			local list = if onCourt() then teammateOrder() else {}
+			local mine = hasBall()
+			for i, b in tags do
+				local m = list[i]
+				local head = m and (m:FindFirstChild("Head") or m:FindFirstChild("HumanoidRootPart"))
+				b.Adornee = head
+				b.Enabled = head ~= nil
+				local t = b:FindFirstChildOfClass("TextLabel")
+				if t then
+					-- Bright when you can pass to them, faded otherwise.
+					t.BackgroundTransparency = if mine then 0 else 0.55
+					t.TextTransparency = if mine then 0 else 0.4
+				end
+			end
+		end
+	end)
 end
 
 local MOVE_KEYS = {
@@ -2792,6 +2925,9 @@ do
 end
 
 local ACTIONS = {
+	"HoopsGuard",
+	"HoopsBlockKey",
+	"HoopsPassTo",
 	"HoopsShoot",
 	"HoopsPass",
 	"HoopsShove",
@@ -2817,14 +2953,34 @@ local function bindControls()
 		Enum.KeyCode.ButtonR2
 	)
 	ContextActionService:BindAction("HoopsPass", onPass, false, Enum.KeyCode.Q, Enum.KeyCode.ButtonL1)
-	ContextActionService:BindAction("HoopsShove", onShove, false, Enum.KeyCode.F, Enum.KeyCode.ButtonX)
+	ContextActionService:BindAction("HoopsShove", onShove, false, Enum.KeyCode.V, Enum.KeyCode.ButtonX)
+	ContextActionService:BindAction("HoopsGuard", onGuard, false, Enum.KeyCode.F)
+	-- Above the default jump binding, so Space blocks when you're on defense.
+	ContextActionService:BindActionAtPriority(
+		"HoopsBlockKey",
+		onBlock,
+		false,
+		Enum.ContextActionPriority.High.Value,
+		Enum.KeyCode.Space
+	)
+	ContextActionService:BindAction(
+		"HoopsPassTo",
+		onPassTo,
+		false,
+		Enum.KeyCode.One,
+		Enum.KeyCode.Two,
+		Enum.KeyCode.Three,
+		Enum.KeyCode.KeypadOne,
+		Enum.KeyCode.KeypadTwo,
+		Enum.KeyCode.KeypadThree
+	)
 	ContextActionService:BindAction("HoopsTackle", onTackle, false, Enum.KeyCode.R, Enum.KeyCode.ButtonY)
 	ContextActionService:BindAction("HoopsSprint", onSprint, false, Enum.KeyCode.LeftShift, Enum.KeyCode.ButtonL3)
 	ContextActionService:BindAction("HoopsHesi", onMove, false, Enum.KeyCode.Z, Enum.KeyCode.DPadLeft)
 	ContextActionService:BindAction("HoopsStepBack", onMove, false, Enum.KeyCode.X, Enum.KeyCode.DPadDown)
 	ContextActionService:BindAction("HoopsSpin", onMove, false, Enum.KeyCode.C, Enum.KeyCode.DPadRight)
 	ContextActionService:BindAction("HoopsAbility", onAbility, false, Enum.KeyCode.G, Enum.KeyCode.ButtonB)
-	ContextActionService:BindAction("HoopsItem", onItem, false, Enum.KeyCode.T, Enum.KeyCode.One, Enum.KeyCode.ButtonR1)
+	ContextActionService:BindAction("HoopsItem", onItem, false, Enum.KeyCode.T, Enum.KeyCode.ButtonR1)
 	ContextActionService:BindAction("HoopsStealPad", onShoot, false, Enum.KeyCode.DPadUp)
 	ContextActionService:BindAction("HoopsStats", onStats, false, Enum.KeyCode.Tab, Enum.KeyCode.ButtonSelect)
 	pcall(StarterGui.SetCoreGuiEnabled, StarterGui, Enum.CoreGuiType.PlayerList, false)
@@ -2928,7 +3084,7 @@ RunService.RenderStepped:Connect(function(dt)
 	local myChar = character()
 	local clearTeam = b and b:GetAttribute("NeedsClear")
 	if myChar and myChar:GetAttribute("Inbounding") then
-		hint.Text = "INBOUND IT · AIM + PASS (Q)"
+		hint.Text = "INBOUND IT · PRESS 1 / 2 / 3 TO PASS"
 	elseif hasBall() and clearTeam == team then
 		hint.Text = "TAKE IT BACK PAST THE ARC"
 	elseif not hasBall() and clearTeam and clearTeam ~= team and team then
@@ -3321,7 +3477,7 @@ local function enterCourt()
 			pushFeed(
 				if touchMode()
 					then "Ball: SHOOT · PASS · MOVES  ·  No ball: STEAL · BLOCK · GUARD"
-					else "No ball: LMB steal · E block (time it!) · hold Q guard · TAB stats",
+					else "E shoot · 1/2/3 pass to a teammate · Space block (time it!) · hold F guard · V shove",
 				ORANGE
 			)
 		end

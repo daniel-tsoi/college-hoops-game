@@ -396,14 +396,23 @@ card to your Build a College Basketball Squad collection through the server-only
 from being overpowered, every rating is capped at 92 on the court, and their Legend
 Mode works once per game for 15 seconds.
 
-**Controls.** With the ball: hold and release Click/E to shoot (tap near the rim to
-dunk), Q passes, Z hesi, X step-back, C spin. Without the ball: Click steals (from
-behind or while guarding is better; a missed reach slows you down), E blocks (it's
-timed: press as the shot goes up; a perfect press is much stronger, dunks are harder
-to block), hold Q for guard stance (slower, but you face the ball handler). F shoves,
-R is a flying tackle, Shift sprints, G fires your ability, T (or 1) uses your item and
-**Tab** opens the stats panel: the court's box score (PTS, AST, STL, BLK, hits) and your
-score effects.
+**Controls.** With the ball: hold and release **E** (or Click) to shoot (tap near the
+rim to dunk), **1 / 2 / 3** pass straight to that teammate (the numbers float over their
+heads), Q passes the way you're looking, Z hesi, X step-back, C spin. The shot meter
+fills to the top, and the green **perfect** band sits right under the top (narrower than
+before); hold past the top and the shot goes up late on its own. Without the ball: E or
+Click steals (from behind or while guarding is better; a missed reach slows you down),
+**Space** blocks (timed: press as the shot goes up; a perfect press is much stronger,
+dunks are harder to block; with the ball Space is a normal jump), hold **F** for guard
+stance (slower, but you face the ball handler, and a guard right in front of the shooter
+contests the shot more), V shoves, R is a flying tackle, Shift sprints, G fires your
+ability, T uses your item and **Tab** opens the stats panel: the court's box score (PTS,
+AST, STL, BLK, hits) and your score effects.
+
+**Inbounds.** A human on the inbounding team takes the ball out before any bot does, with
+it in their hands straight away; press 1 / 2 / 3 (or Q) to pass it in. Inbounders and
+check-ball takers can't be shoved or tackled. **LEAVE COURT** sends you back to the
+lobby spawn point.
 
 **Phones and tablets.** A touch pad sits around the jump button and changes with
 possession: with the ball, SHOOT, PASS, HESI, STEP and SPIN; without it, STEAL, BLOCK,

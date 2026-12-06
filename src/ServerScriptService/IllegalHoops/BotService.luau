@@ -308,7 +308,7 @@ local function think(model: Model, hum: Humanoid, root: BasePart)
 		local openShot = nearestDist > 7
 		if dist < 26 and ((openShot and math.random() < 0.09) or (nearestDist < 5 and math.random() < 0.12)) then
 			-- Better cards release closer to the sweet spot.
-			local spread = 0.75 - 0.55 * skill
+			local spread = (0.75 - 0.55 * skill) * 0.7 -- scaled to the tighter meter
 			BallService.shoot(model, Config.SWEET_SPOT + (math.random() - 0.5) * spread)
 			return
 		end
