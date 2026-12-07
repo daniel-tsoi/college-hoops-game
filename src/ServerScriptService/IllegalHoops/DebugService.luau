@@ -249,11 +249,36 @@ local function run(cmd: string)
 			task.wait(0.2)
 			print("[IllegalHoops] shove inbounder:", CombatService.shove(foe), "still holding:", BallService.has(char))
 		end
+		if foe then
+			-- Out of the passing lane, so the pass test is clean.
+			foe:PivotTo(CFrame.new(Courts.get(court).origin + Vector3.new(0, 4, 30)))
+		end
 		if mate then
+			print(
+				"[IllegalHoops] foe",
+				foe and foe.Name,
+				foe and Characters.teamOf(foe),
+				"mate",
+				mate.Name,
+				Characters.teamOf(mate)
+			)
 			BallService.pass(char, nil, mate)
-			task.wait(1.5)
-			local h = BallService.getHolder(court)
-			print("[IllegalHoops] pass to", mate.Name, "-> holder:", h and h.Name)
+			for i = 1, 8 do
+				task.wait(0.3)
+				local h = BallService.getHolder(court)
+				print(
+					"[IllegalHoops] pass to",
+					mate.Name,
+					i,
+					"-> holder:",
+					h and h.Name,
+					"ball",
+					BallService.position(court)
+				)
+				if h then
+					break
+				end
+			end
 		end
 	elseif cmd == "fxall" then
 		local p = Players:GetPlayers()[1]

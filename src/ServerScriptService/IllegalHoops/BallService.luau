@@ -55,7 +55,7 @@ type State = {
 	possession: string?, -- team that last had control
 	lastTouch: string?, -- team that last touched it (out of bounds goes to the other one)
 	needsClear: string?, -- half courts: this team must take it past the arc first
-	pass: { from: Model, team: string, at: number }?,
+	pass: { from: Model, team: string, at: number, inbound: boolean?, to: Model?, eta: number? }?,
 	catch: { model: Model, from: Model, at: number }?,
 	inbounder: Model?,
 	inboundToken: number,
@@ -425,7 +425,7 @@ function BallService.inbound(court: string, team: string, at: Vector3?)
 	task.delay(Config.INBOUND_TIME, function()
 		-- Five seconds: the pass goes in to the nearest teammate automatically.
 		if s.inboundToken == token and s.inbounder == who and s.holder == who then
-			local target = nil
+			local target: Model? = nil
 			local best = math.huge
 			local wroot = Characters.root(who)
 			for _, m in teamOn(court, team) do
@@ -433,11 +433,11 @@ function BallService.inbound(court: string, team: string, at: Vector3?)
 				if m ~= who and r and wroot then
 					local d = (r.Position - wroot.Position).Magnitude
 					if d < best then
-						target, best = r, d
+						target, best = m, d
 					end
 				end
 			end
-			BallService.pass(who, if target and wroot then target.Position - wroot.Position else nil)
+			BallService.pass(who, nil, target)
 		end
 	end)
 end
@@ -750,8 +750,10 @@ function BallService.pass(model: Model, dir: Vector3?, to: Model?)
 		return
 	end
 	local best: BasePart? = nil
+	local target: Model? = nil
 	if to and to ~= model and Characters.teamOf(to) == team and Characters.courtOf(to) == s.court.id then
 		best = Characters.root(to)
+		target = if best then to else nil
 		if best then
 			dir = best.Position - root.Position
 		end
@@ -776,13 +778,17 @@ function BallService.pass(model: Model, dir: Vector3?, to: Model?)
 	end
 
 	local start = root.Position + Vector3.new(0, 1.5, 0) + look * 2
+	local inbounding = model:GetAttribute("Inbounding") == true
 	release(s)
 	noPickup[model] = now() + 0.5
-	s.pass = { from = model, team = team, at = now() }
+	s.pass = { from = model, team = team, at = now(), inbound = inbounding, to = target }
 	s.part.CFrame = CFrame.new(start)
 	if best then
 		local d = ((best.Position - start) * FLAT).Magnitude
 		local t = math.clamp(d / 75, 0.28, 0.9)
+		if s.pass then
+			s.pass.eta = now() + t
+		end
 		local lead = best.AssemblyLinearVelocity * FLAT * t
 		s.part.AssemblyLinearVelocity = launchVelocity(start, best.Position + lead + Vector3.new(0, 0.5, 0), t)
 	else
@@ -1050,8 +1056,26 @@ local function stepCourt(s: State)
 		return
 	end
 
+	-- A 1/2/3 pass bends toward its receiver (who may have changed direction) and they catch it.
+	local pass = s.pass
+	local receiver = pass and pass.to
+	if pass and receiver and pass.eta and now() - pass.at < 2 then
+		local rroot = Characters.root(receiver)
+		if rroot and Characters.alive(receiver) and not Characters.isStunned(receiver) then
+			local goal = rroot.Position + Vector3.new(0, 0.5, 0)
+			if (goal - p).Magnitude < Config.PICKUP_RANGE + 2 then
+				attach(s, receiver)
+				return
+			end
+			local left = math.max(pass.eta - now(), 0.15)
+			ball.AssemblyLinearVelocity = ball.AssemblyLinearVelocity:Lerp(launchVelocity(p, goal, left), 0.25)
+		end
+	end
+
 	-- Loose ball out of bounds (rolled past the lines, low to the ground).
-	if live and s.lastTouch and not Courts.inBounds(c, p, 1) and p.Y - c.origin.Y < 8 then
+	-- (An inbound pass starts behind the line, so it gets a moment to come in.)
+	local inboundPass = s.pass and s.pass.inbound and now() - s.pass.at < 1.5
+	if live and s.lastTouch and not inboundPass and not Courts.inBounds(c, p, 1) and p.Y - c.origin.Y < 8 then
 		turnover(s, Config.otherTeam(s.lastTouch), p, "out")
 		return
 	end
@@ -1060,10 +1084,13 @@ local function stepCourt(s: State)
 	local t = now()
 	local best: Model? = nil
 	local bestDist = Config.PICKUP_RANGE
+	-- A defender hugging the inbounder can't pick the pass off as it leaves the hands.
+	local shielded = if s.pass and s.pass.inbound and t - s.pass.at < 0.5 then s.pass.team else nil
 	for _, model in Characters.list(c.id) do
 		local root = Characters.root(model)
 		if
 			root
+			and not (shielded and Characters.teamOf(model) ~= shielded)
 			and not Characters.isStunned(model)
 			and not model:GetAttribute("Dunking")
 			and (noPickup[model] or 0) < t

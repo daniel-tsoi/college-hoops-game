@@ -410,7 +410,10 @@ ability, T uses your item and **Tab** opens the stats panel: the court's box sco
 AST, STL, BLK, hits) and your score effects.
 
 **Inbounds.** A human on the inbounding team takes the ball out before any bot does, with
-it in their hands straight away; press 1 / 2 / 3 (or Q) to pass it in. Inbounders and
+it in their hands straight away; press 1 / 2 / 3 (or Q) to pass it in. A 1/2/3 pass bends
+toward the teammate you picked (even if they change direction) and they catch it; for the
+first half second of an inbound pass, a defender hugging the inbounder can't pick it off,
+and the pass isn't called out of bounds for starting behind the line. Inbounders and
 check-ball takers can't be shoved or tackled. **LEAVE COURT** sends you back to the
 lobby spawn point.
 

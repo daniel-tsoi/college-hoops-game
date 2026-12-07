@@ -4826,8 +4826,8 @@ local popLabel = label({
 local popStroke = textStroke(popLabel, 2)
 
 local meter = new("Frame", {
-	Size = UDim2.fromOffset(16, 140),
-	Position = UDim2.new(0.5, 70, 0.5, -90),
+	Size = UDim2.fromOffset(18, 170),
+	Position = UDim2.new(0.5, 70, 0.5, -105),
 	BackgroundColor3 = INK,
 	BackgroundTransparency = 0.1,
 	BorderSizePixel = 0,
@@ -4836,13 +4836,16 @@ local meter = new("Frame", {
 })
 corner(meter, 4)
 outline(meter, 2, WHITE, 0.6)
-local meterMax = Config.OVERCHARGE
+-- The top of the meter is a full charge (1.0); the perfect band sits right under it.
+local meterMax = 1
 local function band(center: number, half: number, color: Color3, z: number)
+	local top = math.min(center + half, meterMax)
+	local bottom = math.max(center - half, 0)
 	new("Frame", {
 		BorderSizePixel = 0,
 		BackgroundColor3 = color,
-		Size = UDim2.new(1, 0, half * 2 / meterMax, 0),
-		Position = UDim2.new(0, 0, 1 - (center + half) / meterMax, 0),
+		Size = UDim2.new(1, 0, (top - bottom) / meterMax, 0),
+		Position = UDim2.new(0, 0, 1 - top / meterMax, 0),
 		ZIndex = z,
 		Parent = meter,
 	})
@@ -5090,15 +5093,16 @@ local function chip(key: string, text: string, withBall: boolean?, cd: string?):
 	table.insert(chips, c)
 	return c
 end
-chip("LMB", "SHOOT", true)
+chip("E", "SHOOT", true)
 chip("Q", "PASS", true)
+chip("1-3", "PASS TO", true)
 chip("Z", "HESI", true, "Move")
 chip("X", "STEP-BACK", true, "Move")
 chip("C", "SPIN", true, "Move")
 chip("LMB", "STEAL", false, "Steal")
-chip("E", "BLOCK", false, "Block")
-chip("Q", "GUARD", false)
-chip("F", "SHOVE", nil, "Shove")
+chip("SPACE", "BLOCK", false, "Block")
+chip("F", "GUARD", false)
+chip("V", "SHOVE", nil, "Shove")
 chip("R", "TACKLE", false, "Tackle")
 chip("TAB", "STATS", nil)
 
@@ -6230,7 +6234,6 @@ local function setGuard(on: boolean)
 end
 
 local BLOCK_KEYS = {
-	[Enum.KeyCode.E] = true,
 	[Enum.KeyCode.ButtonR2] = true,
 }
 
@@ -6252,7 +6255,7 @@ end
 local function onShoot(actionName: string, inputState: Enum.UserInputState, input: InputObject?)
 	if inputState == Enum.UserInputState.Begin then
 		if not hasBall() then
-			-- No ball: LMB steals, E / R2 blocks (touch: the button decides).
+			-- No ball: LMB / E steal, R2 blocks (Space blocks too; touch: the button decides).
 			local key = input and input.KeyCode
 			if actionName == "HoopsBlock" or (key and BLOCK_KEYS[key]) then
 				defend("Block")
@@ -6331,6 +6334,136 @@ local function onTackle(_, inputState: Enum.UserInputState)
 	Motion.dive(char, dir, Config.TACKLE_SELF_STUN)
 	Remotes.Action:FireServer("Tackle", dir)
 	return Enum.ContextActionResult.Sink
+end
+
+-- Space: jump to block when you don't have the ball (a normal jump when you do).
+local function onBlock(_, inputState: Enum.UserInputState)
+	if inputState == Enum.UserInputState.Begin and not hasBall() and not stunned() then
+		defend("Block")
+		return Enum.ContextActionResult.Sink
+	end
+	return Enum.ContextActionResult.Pass
+end
+
+-- F: hold for guard stance.
+local function onGuard(_, inputState: Enum.UserInputState)
+	if hasBall() then
+		setGuard(false)
+		return Enum.ContextActionResult.Pass
+	end
+	if inputState == Enum.UserInputState.Begin then
+		setGuard(true)
+	elseif inputState == Enum.UserInputState.End or inputState == Enum.UserInputState.Cancel then
+		setGuard(false)
+	end
+	return Enum.ContextActionResult.Sink
+end
+
+-- 1 / 2 / 3: pass straight to that teammate (numbers float over their heads).
+local teammateOrder: () -> { Model }
+local onPassTo: (string, Enum.UserInputState, InputObject?) -> any
+do
+	local PASS_KEYS = {
+		[Enum.KeyCode.One] = 1,
+		[Enum.KeyCode.Two] = 2,
+		[Enum.KeyCode.Three] = 3,
+		[Enum.KeyCode.KeypadOne] = 1,
+		[Enum.KeyCode.KeypadTwo] = 2,
+		[Enum.KeyCode.KeypadThree] = 3,
+	}
+	local function byName(a: Model, b: Model): boolean
+		return a.Name < b.Name
+	end
+	-- Humans first, then bots, each by name, so the numbers don't jump around.
+	teammateOrder = function(): { Model }
+		local me = character()
+		local team, court = myTeam(), myCourtId()
+		local humans, bots = {}, {}
+		if not team then
+			return humans
+		end
+		for _, p in Players:GetPlayers() do
+			local c = p.Character
+			if c and c ~= me and p:GetAttribute("HoopsTeam") == team and p:GetAttribute("HoopsCourt") == court then
+				table.insert(humans, c)
+			end
+		end
+		local folder = workspace:FindFirstChild("IllegalHoopsBots")
+		if folder then
+			for _, m in folder:GetChildren() do
+				if m:IsA("Model") and m:GetAttribute("Team") == team and m:GetAttribute("Court") == court then
+					table.insert(bots, m)
+				end
+			end
+		end
+		table.sort(humans, byName)
+		table.sort(bots, byName)
+		for _, m in bots do
+			table.insert(humans, m)
+		end
+		return humans
+	end
+	onPassTo = function(_, inputState: Enum.UserInputState, input: InputObject?)
+		if inputState ~= Enum.UserInputState.Begin then
+			return Enum.ContextActionResult.Pass
+		end
+		local i = input and PASS_KEYS[input.KeyCode]
+		if not i or not hasBall() or stunned() then
+			return Enum.ContextActionResult.Pass
+		end
+		local target = teammateOrder()[i]
+		if target then
+			charging = false
+			meter.Visible = false
+			Remotes.Action:FireServer("PassTo", target)
+		end
+		return Enum.ContextActionResult.Sink
+	end
+
+	-- Number tags over teammates' heads.
+	local tags: { BillboardGui } = {}
+	local playerGui = player:WaitForChild("PlayerGui")
+	for i = 1, 3 do
+		local b = Instance.new("BillboardGui")
+		b.Name = "HoopsPassTag" .. i
+		b.Size = UDim2.fromOffset(30, 30)
+		b.StudsOffset = Vector3.new(0, 3.4, 0)
+		b.AlwaysOnTop = true
+		b.ResetOnSpawn = false
+		b.Enabled = false
+		local t = new("TextLabel", {
+			Size = UDim2.fromScale(1, 1),
+			BackgroundColor3 = GOLD,
+			Text = tostring(i),
+			TextScaled = true,
+			Font = DISPLAY,
+			TextColor3 = INK,
+			Parent = b,
+		})
+		corner(t, 15)
+		new("UIStroke", { Color = INK, Thickness = 2, ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Parent = t })
+		b.Parent = playerGui
+		tags[i] = b
+	end
+	task.spawn(function()
+		while true do
+			task.wait(0.2)
+			local list = if onCourt() then teammateOrder() else {}
+			local mine = hasBall()
+			for i, b in tags do
+				local m = list[i]
+				local head = m and (m:FindFirstChild("Head") or m:FindFirstChild("HumanoidRootPart"))
+				b.Adornee = head
+				b.Enabled = head ~= nil
+				local t = b:FindFirstChildOfClass("TextLabel")
+				if t then
+					-- Bright when you can pass to them, faded otherwise.
+					t.BackgroundTransparency = if mine then 0 else 0.55
+					t.TextTransparency = if mine then 0 else 0.4
+				end
+			end
+		end
+	end)
 end
 
 local MOVE_KEYS = {
@@ -6960,6 +7093,9 @@ do
 end
 
 local ACTIONS = {
+	"HoopsGuard",
+	"HoopsBlockKey",
+	"HoopsPassTo",
 	"HoopsShoot",
 	"HoopsPass",
 	"HoopsShove",
@@ -6985,14 +7121,34 @@ local function bindControls()
 		Enum.KeyCode.ButtonR2
 	)
 	ContextActionService:BindAction("HoopsPass", onPass, false, Enum.KeyCode.Q, Enum.KeyCode.ButtonL1)
-	ContextActionService:BindAction("HoopsShove", onShove, false, Enum.KeyCode.F, Enum.KeyCode.ButtonX)
+	ContextActionService:BindAction("HoopsShove", onShove, false, Enum.KeyCode.V, Enum.KeyCode.ButtonX)
+	ContextActionService:BindAction("HoopsGuard", onGuard, false, Enum.KeyCode.F)
+	-- Above the default jump binding, so Space blocks when you're on defense.
+	ContextActionService:BindActionAtPriority(
+		"HoopsBlockKey",
+		onBlock,
+		false,
+		Enum.ContextActionPriority.High.Value,
+		Enum.KeyCode.Space
+	)
+	ContextActionService:BindAction(
+		"HoopsPassTo",
+		onPassTo,
+		false,
+		Enum.KeyCode.One,
+		Enum.KeyCode.Two,
+		Enum.KeyCode.Three,
+		Enum.KeyCode.KeypadOne,
+		Enum.KeyCode.KeypadTwo,
+		Enum.KeyCode.KeypadThree
+	)
 	ContextActionService:BindAction("HoopsTackle", onTackle, false, Enum.KeyCode.R, Enum.KeyCode.ButtonY)
 	ContextActionService:BindAction("HoopsSprint", onSprint, false, Enum.KeyCode.LeftShift, Enum.KeyCode.ButtonL3)
 	ContextActionService:BindAction("HoopsHesi", onMove, false, Enum.KeyCode.Z, Enum.KeyCode.DPadLeft)
 	ContextActionService:BindAction("HoopsStepBack", onMove, false, Enum.KeyCode.X, Enum.KeyCode.DPadDown)
 	ContextActionService:BindAction("HoopsSpin", onMove, false, Enum.KeyCode.C, Enum.KeyCode.DPadRight)
 	ContextActionService:BindAction("HoopsAbility", onAbility, false, Enum.KeyCode.G, Enum.KeyCode.ButtonB)
-	ContextActionService:BindAction("HoopsItem", onItem, false, Enum.KeyCode.T, Enum.KeyCode.One, Enum.KeyCode.ButtonR1)
+	ContextActionService:BindAction("HoopsItem", onItem, false, Enum.KeyCode.T, Enum.KeyCode.ButtonR1)
 	ContextActionService:BindAction("HoopsStealPad", onShoot, false, Enum.KeyCode.DPadUp)
 	ContextActionService:BindAction("HoopsStats", onStats, false, Enum.KeyCode.Tab, Enum.KeyCode.ButtonSelect)
 	pcall(StarterGui.SetCoreGuiEnabled, StarterGui, Enum.CoreGuiType.PlayerList, false)
@@ -7096,7 +7252,7 @@ RunService.RenderStepped:Connect(function(dt)
 	local myChar = character()
 	local clearTeam = b and b:GetAttribute("NeedsClear")
 	if myChar and myChar:GetAttribute("Inbounding") then
-		hint.Text = "INBOUND IT · AIM + PASS (Q)"
+		hint.Text = "INBOUND IT · PRESS 1 / 2 / 3 TO PASS"
 	elseif hasBall() and clearTeam == team then
 		hint.Text = "TAKE IT BACK PAST THE ARC"
 	elseif not hasBall() and clearTeam and clearTeam ~= team and team then
@@ -7489,7 +7645,7 @@ local function enterCourt()
 			pushFeed(
 				if touchMode()
 					then "Ball: SHOOT · PASS · MOVES  ·  No ball: STEAL · BLOCK · GUARD"
-					else "No ball: LMB steal · E block (time it!) · hold Q guard · TAB stats",
+					else "E shoot · 1/2/3 pass to a teammate · Space block (time it!) · hold F guard · V shove",
 				ORANGE
 			)
 		end
@@ -48173,11 +48329,12 @@ local Config = {
 	PICKUP_RANGE = 4.5,
 
 	-- Shooting meter: hold shoot, release near the sweet spot
-	SHOT_FILL_TIME = 0.9, -- seconds for the meter to reach 1.0
-	SWEET_SPOT = 0.85,
-	PERFECT_WINDOW = 0.07,
-	SHOT_WINDOW = 0.5, -- quality falls to 0 this far outside the perfect window
-	OVERCHARGE = 1.35, -- meter auto-releases here
+	-- The meter fills bottom to top; the perfect zone is the thin green band at the very top.
+	SHOT_FILL_TIME = 0.8, -- seconds for the meter to reach the top (1.0)
+	SWEET_SPOT = 0.965,
+	PERFECT_WINDOW = 0.035,
+	SHOT_WINDOW = 0.38, -- quality falls to 0 this far outside the perfect window
+	OVERCHARGE = 1.08, -- holding past the top: the shot goes off on its own, late
 
 	-- Dunk
 	DUNK_TRAVEL = 0.5,
@@ -52008,6 +52165,11 @@ Remotes.Action.OnServerEvent:Connect(function(player: Player, action: unknown, a
 		BallService.shoot(model, if typeof(arg) == "number" and arg == arg then arg else 0)
 	elseif action == "Pass" then
 		BallService.pass(model, if typeof(arg) == "Vector3" then arg else nil)
+	elseif action == "PassTo" then
+		-- 1/2/3: pass to that teammate (the server checks they're on your team).
+		if typeof(arg) == "Instance" and arg:IsA("Model") then
+			BallService.pass(model, nil, arg)
+		end
 	elseif action == "Steal" then
 		BallService.steal(model)
 	elseif action == "Block" then
@@ -52101,7 +52263,7 @@ type State = {
 	possession: string?, -- team that last had control
 	lastTouch: string?, -- team that last touched it (out of bounds goes to the other one)
 	needsClear: string?, -- half courts: this team must take it past the arc first
-	pass: { from: Model, team: string, at: number }?,
+	pass: { from: Model, team: string, at: number, inbound: boolean?, to: Model?, eta: number? }?,
 	catch: { model: Model, from: Model, at: number }?,
 	inbounder: Model?,
 	inboundToken: number,
@@ -52390,6 +52552,18 @@ local function nearestTo(list: { Model }, pos: Vector3): Model?
 	return best
 end
 
+-- Who takes a restart: a real player on that team gets the ball first (nearest
+-- one), bots only when there's no human.
+local function takerFor(list: { Model }, pos: Vector3): Model?
+	local humans = {}
+	for _, m in list do
+		if Characters.playerOf(m) then
+			table.insert(humans, m)
+		end
+	end
+	return nearestTo(humans, pos) or nearestTo(list, pos)
+end
+
 local function face(model: Model, pos: Vector3, lookAt: Vector3)
 	local p = pos + Vector3.new(0, 3, 0)
 	model:PivotTo(CFrame.lookAt(p, Vector3.new(lookAt.X, p.Y, lookAt.Z)))
@@ -52428,7 +52602,7 @@ function BallService.inbound(court: string, team: string, at: Vector3?)
 	local inward = (c.origin - spot) * FLAT
 	local inside = spot + (if inward.Magnitude > 0.01 then inward.Unit else Vector3.xAxis) * 5
 	local mates = teamOn(court, team)
-	local who = nearestTo(mates, spot)
+	local who = takerFor(mates, spot)
 	if not who then
 		-- Nobody to inbound: the ball waits, dead still, just inside the baseline.
 		s.frozen = false
@@ -52459,7 +52633,7 @@ function BallService.inbound(court: string, team: string, at: Vector3?)
 	task.delay(Config.INBOUND_TIME, function()
 		-- Five seconds: the pass goes in to the nearest teammate automatically.
 		if s.inboundToken == token and s.inbounder == who and s.holder == who then
-			local target = nil
+			local target: Model? = nil
 			local best = math.huge
 			local wroot = Characters.root(who)
 			for _, m in teamOn(court, team) do
@@ -52467,11 +52641,11 @@ function BallService.inbound(court: string, team: string, at: Vector3?)
 				if m ~= who and r and wroot then
 					local d = (r.Position - wroot.Position).Magnitude
 					if d < best then
-						target, best = r, d
+						target, best = m, d
 					end
 				end
 			end
-			BallService.pass(who, if target and wroot then target.Position - wroot.Position else nil)
+			BallService.pass(who, nil, target)
 		end
 	end)
 end
@@ -52488,7 +52662,7 @@ function BallService.check(court: string, team: string)
 	s.needsClear = nil
 	local spot = Courts.checkSpot(c)
 	local rim = c.hoops.Main or c.hoops.East
-	local who = nearestTo(teamOn(court, team), spot)
+	local who = takerFor(teamOn(court, team), spot)
 	s.possession = team
 	s.lastTouch = team
 	if not who then
@@ -52705,12 +52879,16 @@ function BallService.shoot(model: Model, charge: number)
 		else math.clamp(1 - (off - Config.PERFECT_WINDOW) / Config.SHOT_WINDOW, 0, 1)
 
 	-- Contest: anyone close; a defender in guard stance counts double.
+	-- Contest: a hand up nearby throws the shot off a little; a defender in
+	-- guard stance between you and the rim throws it off a bit more.
 	local contested = 0
 	for _, d in Characters.enemiesNear(team, root.Position, 6, s.court.id) do
-		contested += if d:GetAttribute("Guarding") then 2 else 1
+		local droot = Characters.root(d)
+		local inFront = droot ~= nil and ((droot.Position - root.Position) * FLAT).Unit:Dot(toward) > 0.3
+		contested += if d:GetAttribute("Guarding") and inFront then 1.1 elseif inFront then 0.6 else 0.3
 	end
 	if kind == "stepback" or kind == "fadeaway" then
-		contested = math.max(0, contested - 1) -- created space
+		contested = math.max(0, contested - 0.6) -- created space
 	end
 
 	local err = (1 - quality) * 5 + math.max(0, dist - 20) * 0.06 + contested * 1.0
@@ -52768,7 +52946,8 @@ function BallService.shoot(model: Model, charge: number)
 end
 
 -- dir: the direction the passer is looking (flattened). Leads the best teammate in that direction.
-function BallService.pass(model: Model, dir: Vector3?)
+-- to: pass straight to this teammate (the 1/2/3 keys), wherever they are.
+function BallService.pass(model: Model, dir: Vector3?, to: Model?)
 	local s = stateOf(model)
 	if not s or not canAct(s, model) then
 		return
@@ -52778,12 +52957,20 @@ function BallService.pass(model: Model, dir: Vector3?)
 	if not root or not team then
 		return
 	end
+	local best: BasePart? = nil
+	local target: Model? = nil
+	if to and to ~= model and Characters.teamOf(to) == team and Characters.courtOf(to) == s.court.id then
+		best = Characters.root(to)
+		target = if best then to else nil
+		if best then
+			dir = best.Position - root.Position
+		end
+	end
 	local look = (dir or root.CFrame.LookVector) * FLAT
 	look = if look.Magnitude > 0.01 then look.Unit else root.CFrame.LookVector
 
-	local best: BasePart? = nil
-	local bestScore = -math.huge
-	for _, mate in Characters.list(s.court.id) do
+	local bestScore = if best then math.huge else -math.huge
+	for _, mate in (if best then {} else Characters.list(s.court.id)) do
 		local mroot = Characters.root(mate)
 		if mate ~= model and mroot and Characters.teamOf(mate) == team then
 			local offset = (mroot.Position - root.Position) * FLAT
@@ -52799,13 +52986,17 @@ function BallService.pass(model: Model, dir: Vector3?)
 	end
 
 	local start = root.Position + Vector3.new(0, 1.5, 0) + look * 2
+	local inbounding = model:GetAttribute("Inbounding") == true
 	release(s)
 	noPickup[model] = now() + 0.5
-	s.pass = { from = model, team = team, at = now() }
+	s.pass = { from = model, team = team, at = now(), inbound = inbounding, to = target }
 	s.part.CFrame = CFrame.new(start)
 	if best then
 		local d = ((best.Position - start) * FLAT).Magnitude
 		local t = math.clamp(d / 75, 0.28, 0.9)
+		if s.pass then
+			s.pass.eta = now() + t
+		end
 		local lead = best.AssemblyLinearVelocity * FLAT * t
 		s.part.AssemblyLinearVelocity = launchVelocity(start, best.Position + lead + Vector3.new(0, 0.5, 0), t)
 	else
@@ -53073,8 +53264,26 @@ local function stepCourt(s: State)
 		return
 	end
 
+	-- A 1/2/3 pass bends toward its receiver (who may have changed direction) and they catch it.
+	local pass = s.pass
+	local receiver = pass and pass.to
+	if pass and receiver and pass.eta and now() - pass.at < 2 then
+		local rroot = Characters.root(receiver)
+		if rroot and Characters.alive(receiver) and not Characters.isStunned(receiver) then
+			local goal = rroot.Position + Vector3.new(0, 0.5, 0)
+			if (goal - p).Magnitude < Config.PICKUP_RANGE + 2 then
+				attach(s, receiver)
+				return
+			end
+			local left = math.max(pass.eta - now(), 0.15)
+			ball.AssemblyLinearVelocity = ball.AssemblyLinearVelocity:Lerp(launchVelocity(p, goal, left), 0.25)
+		end
+	end
+
 	-- Loose ball out of bounds (rolled past the lines, low to the ground).
-	if live and s.lastTouch and not Courts.inBounds(c, p, 1) and p.Y - c.origin.Y < 8 then
+	-- (An inbound pass starts behind the line, so it gets a moment to come in.)
+	local inboundPass = s.pass and s.pass.inbound and now() - s.pass.at < 1.5
+	if live and s.lastTouch and not inboundPass and not Courts.inBounds(c, p, 1) and p.Y - c.origin.Y < 8 then
 		turnover(s, Config.otherTeam(s.lastTouch), p, "out")
 		return
 	end
@@ -53083,10 +53292,13 @@ local function stepCourt(s: State)
 	local t = now()
 	local best: Model? = nil
 	local bestDist = Config.PICKUP_RANGE
+	-- A defender hugging the inbounder can't pick the pass off as it leaves the hands.
+	local shielded = if s.pass and s.pass.inbound and t - s.pass.at < 0.5 then s.pass.team else nil
 	for _, model in Characters.list(c.id) do
 		local root = Characters.root(model)
 		if
 			root
+			and not (shielded and Characters.teamOf(model) ~= shielded)
 			and not Characters.isStunned(model)
 			and not model:GetAttribute("Dunking")
 			and (noPickup[model] or 0) < t
@@ -53506,7 +53718,7 @@ local function think(model: Model, hum: Humanoid, root: BasePart)
 		local openShot = nearestDist > 7
 		if dist < 26 and ((openShot and math.random() < 0.09) or (nearestDist < 5 and math.random() < 0.12)) then
 			-- Better cards release closer to the sweet spot.
-			local spread = 0.75 - 0.55 * skill
+			local spread = (0.75 - 0.55 * skill) * 0.7 -- scaled to the tighter meter
 			BallService.shoot(model, Config.SWEET_SPOT + (math.random() - 0.5) * spread)
 			return
 		end
@@ -53954,6 +54166,9 @@ function Characters.isImmune(model: Model): boolean
 		or Characters.active(model, "BubbleUntil")
 		or Characters.active(model, "GiantUntil")
 		or Characters.active(model, "SpinUntil")
+		-- Inbounders and players checking the ball are off limits.
+		or model:GetAttribute("Inbounding") == true
+		or Characters.active(model, "CheckUntil")
 end
 
 function Characters.hit(attacker: Model?, victim: Model, kind: string)
@@ -54945,6 +55160,7 @@ return CourtBuilder
 --   workspace:SetAttribute("IllegalHoopsDebug", "fxall")      -- player 1 owns every score effect (not saved)
 --   workspace:SetAttribute("IllegalHoopsDebug", "fx:Galaxy")  -- equip a score effect on player 1
 --   workspace:SetAttribute("IllegalHoopsDebug", "fxshow:Galaxy") -- replay a score effect at player 1's rim
+--   workspace:SetAttribute("IllegalHoopsDebug", "inboundtest") -- inbound taker, shove-the-inbounder and a 1/2/3 pass
 --   workspace:SetAttribute("IllegalHoopsDebug", "leave")      -- player 1 leaves their court
 --   workspace:SetAttribute("IllegalHoopsDebug", "defensetest") -- scripted steals + blocks vs a bot, prints the rates
 --   workspace:SetAttribute("IllegalHoopsDebug", "steal")      -- player 1 tries a steal / "block" a block
@@ -55137,6 +55353,74 @@ local function run(cmd: string)
 		local p = Players:GetPlayers()[1]
 		if p then
 			require(script.Parent.MatchService).leave(p)
+		end
+	elseif cmd == "inboundtest" then
+		-- Player 1's team inbounds: who takes it, can an opponent shove them, does a 1/2/3 pass land.
+		local p = Players:GetPlayers()[1]
+		local char = p and p.Character
+		local team = p and p:GetAttribute("HoopsTeam")
+		if not (char and team) then
+			return
+		end
+		local court = p1Court()
+		BallService.inbound(court, team)
+		task.wait(0.6)
+		local holder = BallService.getHolder(court)
+		print(
+			"[IllegalHoops] inbound taker:",
+			holder and holder.Name,
+			"inbounding:",
+			holder and holder:GetAttribute("Inbounding")
+		)
+		local Characters = require(script.Parent.Characters)
+		local CombatService = require(script.Parent.CombatService)
+		local mate, foe
+		for _, m in Characters.list(court) do
+			if m ~= char then
+				if Characters.teamOf(m) == team then
+					mate = mate or m
+				else
+					foe = foe or m
+				end
+			end
+		end
+		local root = Characters.root(char)
+		if foe and root then
+			local at = root.Position + root.CFrame.LookVector * 3
+			foe:PivotTo(CFrame.lookAt(at, root.Position))
+			task.wait(0.2)
+			print("[IllegalHoops] shove inbounder:", CombatService.shove(foe), "still holding:", BallService.has(char))
+		end
+		if foe then
+			-- Out of the passing lane, so the pass test is clean.
+			foe:PivotTo(CFrame.new(Courts.get(court).origin + Vector3.new(0, 4, 30)))
+		end
+		if mate then
+			print(
+				"[IllegalHoops] foe",
+				foe and foe.Name,
+				foe and Characters.teamOf(foe),
+				"mate",
+				mate.Name,
+				Characters.teamOf(mate)
+			)
+			BallService.pass(char, nil, mate)
+			for i = 1, 8 do
+				task.wait(0.3)
+				local h = BallService.getHolder(court)
+				print(
+					"[IllegalHoops] pass to",
+					mate.Name,
+					i,
+					"-> holder:",
+					h and h.Name,
+					"ball",
+					BallService.position(court)
+				)
+				if h then
+					break
+				end
+			end
 		end
 	elseif cmd == "fxall" then
 		local p = Players:GetPlayers()[1]
@@ -55462,6 +55746,15 @@ local function joinMain(player: Player, team: string?)
 	enter(player, c, pick :: string)
 end
 
+-- The College Hoops lobby spawn pad.
+local function lobbySpawn(): CFrame?
+	local spawn = workspace:FindFirstChildWhichIsA("SpawnLocation", true)
+	if spawn and not spawn:IsDescendantOf(workspace:FindFirstChild("IllegalHoopsPark") or game) then
+		return spawn.CFrame + Vector3.new(0, spawn.Size.Y / 2 + 1, 0)
+	end
+	return nil
+end
+
 -- where: CFrame to drop them at (losers walk off to the pads).
 local function leave(player: Player, where: CFrame?)
 	if not player:GetAttribute("HoopsTeam") then
@@ -55490,7 +55783,9 @@ local function leave(player: Player, where: CFrame?)
 		if hum and hum.Health > 0 then
 			hum:ChangeState(Enum.HumanoidStateType.GettingUp)
 		end
-		local back = where or returnTo[player]
+		-- Leaving on purpose puts you back on the lobby spawn; losers rotating off
+		-- a queue court get `where` (beside the pads).
+		local back = where or lobbySpawn() or returnTo[player]
 		if back then
 			char:PivotTo(back + Vector3.new(0, 3, 0))
 		else
